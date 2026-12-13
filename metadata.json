@@ -1,0 +1,6 @@
+{
+  "name": "SHADOW MC HOST",
+  "description": "Local-first Windows desktop application for managing PaperMC Minecraft Java Edition servers, built with Rust and Tauri v2.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
