@@ -1,6 +1,7 @@
 export type WorkspaceSectionId =
   | 'dashboard'
   | 'java'
+  | 'papermc'
   | 'instances'
   | 'console'
   | 'configuration'
@@ -29,17 +30,17 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'dashboard',
     label: 'Dashboard',
     group: 'workspace',
-    stageLabel: 'Stage 02 · Java Detection & UI',
+    stageLabel: 'Stage 03 · PaperMC & Java Compatibility',
     implemented: true,
     summary:
-      'Desktop workspace overview, Java runtime readiness, and local server status.',
+      'Desktop workspace overview, Java runtime readiness, and PaperMC version discovery.',
     emptyStateTitle: 'No PaperMC server instances configured',
     emptyStateDescription:
-      'PaperMC downloads and server instance creation will be added in upcoming stages once Java runtime detection is verified.',
+      'Server downloading, instance creation, and startup controls will be added in upcoming stages once PaperMC version compatibility is verified.',
     prerequisites: [
       'Local Java runtime detection and validation',
+      'PaperMC version discovery and Java compatibility check',
       'PaperMC server software download and verification',
-      'Server instance directory creation',
     ],
   },
   {
@@ -56,6 +57,19 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     prerequisites: [],
   },
   {
+    id: 'papermc',
+    label: 'PaperMC Versions',
+    group: 'workspace',
+    stageLabel: 'Stage 03 · Active Module',
+    implemented: true,
+    summary:
+      'Discover PaperMC Minecraft releases, inspect available builds, and assess local Java compatibility.',
+    emptyStateTitle: 'No PaperMC versions available',
+    emptyStateDescription:
+      'The PaperMC API did not return any Minecraft versions for the Paper project.',
+    prerequisites: [],
+  },
+  {
     id: 'instances',
     label: 'Server Instances',
     group: 'management',
@@ -65,7 +79,7 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
       'Create, organize, start, stop, and monitor local PaperMC server directories on Windows.',
     emptyStateTitle: 'Server instance management is not yet implemented',
     emptyStateDescription:
-      'This workspace will list your local PaperMC server folders, allocated memory settings, port assignments, and process controls once PaperMC setup is built.',
+      'This workspace will list your local PaperMC server folders, allocated memory settings, port assignments, and process controls once PaperMC download and setup is built.',
     prerequisites: [
       'PaperMC build download and local folder setup',
       'Safe child-process lifecycle management',

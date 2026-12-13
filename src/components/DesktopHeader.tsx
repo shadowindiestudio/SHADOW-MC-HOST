@@ -24,32 +24,32 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
       : 'Browser Preview · Tauri IPC Inactive';
 
   return (
-    <header className="h-14 shrink-0 bg-[#11151B] border-b border-[#232B36] px-4 sm:px-6 flex items-center justify-between gap-4">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="h-11 shrink-0 bg-[#171A1E] border-b border-[#30363D] px-4 flex items-center justify-between gap-3">
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
-          className="flex md:hidden items-center justify-center w-9 h-9 rounded-[5px] text-slate-300 hover:bg-[#171D25] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-emerald-500"
+          className="flex md:hidden items-center justify-center w-8 h-8 rounded-[3px] text-[#9AA3AD] hover:text-[#E6E8EB] hover:bg-[#22272D] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
         >
           <Menu className="w-4 h-4" />
         </button>
 
-        <div className="flex items-center gap-2 text-sm min-w-0">
-          <span className="text-slate-400 whitespace-nowrap hidden sm:inline">
+        <div className="flex items-center gap-1.5 text-[13px] min-w-0">
+          <span className="text-[#707984] whitespace-nowrap hidden sm:inline">
             SHADOW MC HOST
           </span>
-          <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
+          <span className="text-[#30363D] hidden sm:inline" aria-hidden="true">
             /
           </span>
-          <span className="font-semibold text-slate-100 truncate whitespace-nowrap">
+          <span className="font-semibold text-[#E6E8EB] truncate whitespace-nowrap">
             {activeSection.label}
           </span>
         </div>
       </div>
 
-      <div className="flex items-center gap-4 shrink-0">
-        <span className="hidden lg:inline text-xs text-slate-400 whitespace-nowrap">
+      <div className="flex items-center gap-3 shrink-0">
+        <span className="hidden lg:inline text-[12px] text-[#9AA3AD] whitespace-nowrap">
           {runtimeSummary}
         </span>
 
@@ -57,14 +57,14 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
           type="button"
           onClick={onRefreshBridge}
           disabled={bridgeState.loading}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[5px] text-xs font-medium bg-[#171D25] hover:bg-[#1E2530] text-slate-100 border border-[#2B3543] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
         >
           <RefreshCw
-            className={`w-3.5 h-3.5 text-emerald-400 ${
+            className={`w-3.5 h-3.5 text-[#9AA3AD] ${
               bridgeState.loading ? 'animate-spin' : ''
             }`}
           />
-          <span>Check Runtime Bridge</span>
+          <span>Check Bridge</span>
         </button>
       </div>
     </header>

@@ -1,5 +1,17 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { JavaScanReport, validateJavaScanReport } from './javaRuntime';
+import {
+  JavaInstallation,
+  JavaScanReport,
+  validateJavaScanReport,
+} from './javaRuntime';
+import {
+  PaperJavaCompatibilityReport,
+  PaperVersionBuildsReport,
+  PaperVersionsCatalog,
+  validatePaperCompatibilityReport,
+  validatePaperVersionBuildsReport,
+  validatePaperVersionsCatalog,
+} from './papermc';
 
 export interface AppFoundationInfo {
   appName: string;
@@ -31,6 +43,31 @@ export interface JavaScanState {
   report: JavaScanReport | null;
   error: CommandError | null;
   checkedAt: string | null;
+}
+
+export interface PaperCatalogState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  hasFetched: boolean;
+  catalog: PaperVersionsCatalog | null;
+  error: CommandError | null;
+  checkedAt: string | null;
+}
+
+export interface PaperVersionDetailsState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  requestedVersion: string | null;
+  report: PaperVersionBuildsReport | null;
+  error: CommandError | null;
+  checkedAt: string | null;
+}
+
+export interface PaperCompatibilityState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  report: PaperJavaCompatibilityReport | null;
+  error: CommandError | null;
 }
 
 export function parseTauriCommandError(err: unknown): CommandError {
@@ -90,12 +127,13 @@ export function isTauriRuntime(): boolean {
 
 export interface TauriBridgeAdapter {
   isTauri: () => boolean;
-  invokeCmd: (cmd: string) => Promise<unknown>;
+  invokeCmd: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
 
 const DEFAULT_ADAPTER: TauriBridgeAdapter = {
   isTauri: isTauriRuntime,
-  invokeCmd: (cmd: string) => invoke<unknown>(cmd),
+  invokeCmd: (cmd: string, args?: Record<string, unknown>) =>
+    invoke<unknown>(cmd, args),
 };
 
 function formatCheckTimestamp(): string {
@@ -133,7 +171,8 @@ export async function fetchRuntimeBridgeState(
         info: null,
         error: {
           code: 'INVALID_PAYLOAD',
-          message: 'Desktop backend returned an unexpected foundation info payload.',
+          message:
+            'Desktop backend returned an unexpected foundation info payload.',
         },
         checkedAt,
       };
@@ -185,7 +224,8 @@ export async function scanJavaInstallations(
         report: null,
         error: {
           code: 'INVALID_PAYLOAD',
-          message: 'Desktop backend returned an unexpected Java scan report payload.',
+          message:
+            'Desktop backend returned an unexpected Java scan report payload.',
         },
         checkedAt,
       };
@@ -206,6 +246,179 @@ export async function scanJavaInstallations(
       report: null,
       error: parseTauriCommandError(err),
       checkedAt,
+    };
+  }
+}
+
+export async function fetchPaperVersions(
+  forceRefresh = false,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PaperCatalogState> {
+  const checkedAt = formatCheckTimestamp();
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      hasFetched: false,
+      catalog: null,
+      error: null,
+      checkedAt,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('get_papermc_versions', {
+      forceRefresh,
+    });
+    const catalog = validatePaperVersionsCatalog(raw);
+    if (!catalog) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        hasFetched: true,
+        catalog: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected PaperMC versions payload.',
+        },
+        checkedAt,
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      hasFetched: true,
+      catalog,
+      error: null,
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      hasFetched: true,
+      catalog: null,
+      error: parseTauriCommandError(err),
+      checkedAt,
+    };
+  }
+}
+
+export async function fetchPaperVersionDetails(
+  version: string,
+  forceRefresh = false,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PaperVersionDetailsState> {
+  const checkedAt = formatCheckTimestamp();
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      requestedVersion: version,
+      report: null,
+      error: null,
+      checkedAt,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('get_papermc_version_details', {
+      version,
+      forceRefresh,
+    });
+    const report = validatePaperVersionBuildsReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        requestedVersion: version,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected PaperMC build details payload.',
+        },
+        checkedAt,
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      requestedVersion: version,
+      report,
+      error: null,
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      requestedVersion: version,
+      report: null,
+      error: parseTauriCommandError(err),
+      checkedAt,
+    };
+  }
+}
+
+export async function assessPaperJavaCompatibility(
+  version: string,
+  minimumJavaVersion: number | null,
+  installations: readonly JavaInstallation[],
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PaperCompatibilityState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    };
+  }
+
+  try {
+    const candidates = installations.map((item) => ({
+      id: item.id,
+      executablePath: item.executablePath,
+      validationStatus: item.validationStatus,
+      rawVersion: item.rawVersion,
+      majorVersion: item.majorVersion,
+      vendor: item.vendor,
+    }));
+
+    const raw = await adapter.invokeCmd('assess_papermc_java_compatibility', {
+      version,
+      minimumJavaVersion,
+      installations: candidates,
+    });
+    const report = validatePaperCompatibilityReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected Java compatibility payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      report,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      report: null,
+      error: parseTauriCommandError(err),
     };
   }
 }

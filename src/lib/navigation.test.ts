@@ -8,12 +8,13 @@ import {
   getSectionsByGroup,
 } from './navigation';
 
-test('workspace defines all 8 navigation sections including Java Runtime', () => {
-  assert.equal(WORKSPACE_SECTIONS.length, 8);
+test('workspace defines all 9 navigation sections including Java Runtime and PaperMC Versions', () => {
+  assert.equal(WORKSPACE_SECTIONS.length, 9);
   const ids = WORKSPACE_SECTIONS.map((s) => s.id);
   assert.deepEqual(ids, [
     'dashboard',
     'java',
+    'papermc',
     'instances',
     'console',
     'configuration',
@@ -23,17 +24,18 @@ test('workspace defines all 8 navigation sections including Java Runtime', () =>
   ]);
 });
 
-test('dashboard and java are implemented in Stage 02', () => {
+test('dashboard, java, and papermc are implemented while 6 future modules stay planned', () => {
   const implemented = WORKSPACE_SECTIONS.filter((s) => s.implemented).map(
     (s) => s.id,
   );
-  assert.deepEqual(implemented, ['dashboard', 'java']);
+  assert.deepEqual(implemented, ['dashboard', 'java', 'papermc']);
   assert.equal(getPlannedManagementSections().length, 6);
 });
 
 test('getSectionById returns exact match or defaults to dashboard', () => {
   assert.equal(getSectionById(DEFAULT_SECTION_ID).label, 'Dashboard');
   assert.equal(getSectionById('java').label, 'Java Runtime');
+  assert.equal(getSectionById('papermc').label, 'PaperMC Versions');
   assert.equal(getSectionById('backups').label, 'Backups & Restoration');
   assert.equal(getSectionsByGroup('management').length, 5);
 });

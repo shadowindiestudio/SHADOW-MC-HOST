@@ -12,69 +12,72 @@ export const PlannedModuleView: React.FC<PlannedModuleViewProps> = ({
   onReturnToDashboard,
 }) => {
   return (
-    <div className="max-w-4xl mx-auto px-5 sm:px-8 py-8 space-y-7">
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-          <span>{section.stageLabel}</span>
+    <div className="w-full max-w-[1360px] px-4 sm:px-5 py-4 space-y-4">
+      <div className="space-y-0.5 pb-3 border-b border-[#262B31]">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#707984]">
+          <span className="font-medium text-[#9AA3AD]">
+            {section.stageLabel}
+          </span>
           <span aria-hidden="true">·</span>
           <span>Not yet implemented</span>
         </div>
-        <h1 className="text-2xl font-semibold text-slate-50 text-balance">
+        <h1 className="text-[18px] font-semibold text-[#E6E8EB] tracking-[-0.01em]">
           {section.label}
         </h1>
-        <p className="text-sm sm:text-[15px] text-slate-400 max-w-2xl leading-relaxed">
+        <p className="text-[12px] text-[#9AA3AD] max-w-2xl">
           {section.summary}
         </p>
       </div>
 
       <section
         aria-labelledby="planned-empty-heading"
-        className="deepslate-panel rounded-[6px] p-6 sm:p-7 space-y-6"
+        className="desktop-panel rounded-[4px] overflow-hidden"
       >
-        <div className="space-y-2.5">
-          <div className="flex items-center gap-2.5">
-            <Compass className="w-5 h-5 text-emerald-400 shrink-0" />
-            <h2
-              id="planned-empty-heading"
-              className="text-base font-semibold text-slate-100"
-            >
-              {section.emptyStateTitle}
-            </h2>
-          </div>
-          <p className="text-sm text-slate-400 leading-relaxed max-w-2xl">
+        <div className="desktop-panel-header px-3.5 py-2 flex items-center gap-2">
+          <Compass className="w-3.5 h-3.5 text-[#9AA3AD] shrink-0" />
+          <h2
+            id="planned-empty-heading"
+            className="text-[12px] font-semibold text-[#E6E8EB]"
+          >
+            {section.emptyStateTitle}
+          </h2>
+        </div>
+
+        <div className="p-3.5 space-y-4">
+          <p className="text-[12px] text-[#9AA3AD] leading-relaxed max-w-2xl">
             {section.emptyStateDescription}
           </p>
-        </div>
 
-        <div className="border-t border-[#232B36] pt-5 space-y-3">
-          <h3 className="text-xs font-medium text-slate-400">
-            Required development prerequisites
-          </h3>
-          <ul className="space-y-2 text-sm text-slate-300">
-            {section.prerequisites.map((req, index) => (
-              <li key={req} className="flex items-baseline gap-3">
-                <span className="text-xs font-mono-tabular text-emerald-400/80">
-                  0{index + 1}.
-                </span>
-                <span>{req}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+          <div className="border-t border-[#262B31] pt-3 space-y-2">
+            <h3 className="text-[11px] font-medium uppercase tracking-[0.04em] text-[#707984]">
+              Required development prerequisites
+            </h3>
+            <ul className="divide-y divide-[#262B31] border border-[#30363D] rounded-[3px] bg-[#121518] text-[12px] text-[#E6E8EB]">
+              {section.prerequisites.map((req, index) => (
+                <li key={req} className="px-3 py-2 flex items-baseline gap-2.5">
+                  <span className="text-[11px] font-mono-tabular text-[#707984]">
+                    0{index + 1}.
+                  </span>
+                  <span>{req}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
 
-        <div className="border-t border-[#232B36] pt-5 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={() => onReturnToDashboard('dashboard')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-[5px] text-sm font-medium bg-[#171D25] hover:bg-[#1E2530] text-slate-100 border border-[#2B3543] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-emerald-500"
-          >
-            <ArrowLeft className="w-4 h-4 text-slate-300" />
-            <span>Return to Dashboard</span>
-          </button>
+          <div className="border-t border-[#262B31] pt-3 flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => onReturnToDashboard('dashboard')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-[#9AA3AD]" />
+              <span>Return to Dashboard</span>
+            </button>
 
-          <span className="text-xs text-slate-500 hidden sm:inline">
-            Built progressively in upcoming stages
-          </span>
+            <span className="text-[11px] text-[#707984] hidden sm:inline">
+              Built progressively in upcoming stages
+            </span>
+          </div>
         </div>
       </section>
     </div>
