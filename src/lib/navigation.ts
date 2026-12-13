@@ -1,5 +1,6 @@
 export type WorkspaceSectionId =
   | 'dashboard'
+  | 'java'
   | 'instances'
   | 'console'
   | 'configuration'
@@ -28,18 +29,31 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'dashboard',
     label: 'Dashboard',
     group: 'workspace',
-    stageLabel: 'Stage 01 · Foundation',
+    stageLabel: 'Stage 02 · Java Detection & UI',
     implemented: true,
     summary:
-      'Desktop workspace overview, runtime bridge status, and local server readiness.',
+      'Desktop workspace overview, Java runtime readiness, and local server status.',
     emptyStateTitle: 'No PaperMC server instances configured',
     emptyStateDescription:
-      'SHADOW MC HOST is initialized at the foundation stage. Local Java detection, PaperMC downloads, and server instance creation will be added in upcoming development stages.',
+      'PaperMC downloads and server instance creation will be added in upcoming stages once Java runtime detection is verified.',
     prerequisites: [
       'Local Java runtime detection and validation',
       'PaperMC server software download and verification',
       'Server instance directory creation',
     ],
+  },
+  {
+    id: 'java',
+    label: 'Java Runtime',
+    group: 'workspace',
+    stageLabel: 'Stage 02 · Active Module',
+    implemented: true,
+    summary:
+      'Read-only Windows Java detection, executable verification, and version inspection.',
+    emptyStateTitle: 'No Java installations detected on this system',
+    emptyStateDescription:
+      'No working Java executables were found in JAVA_HOME, System PATH, or standard Windows installation folders.',
+    prerequisites: [],
   },
   {
     id: 'instances',
@@ -51,9 +65,8 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
       'Create, organize, start, stop, and monitor local PaperMC server directories on Windows.',
     emptyStateTitle: 'Server instance management is not yet implemented',
     emptyStateDescription:
-      'This workspace will list your local PaperMC server folders, allocated memory settings, port assignments, and process controls once Java detection and server setup are built.',
+      'This workspace will list your local PaperMC server folders, allocated memory settings, port assignments, and process controls once PaperMC setup is built.',
     prerequisites: [
-      'Java installation detection and version check',
       'PaperMC build download and local folder setup',
       'Safe child-process lifecycle management',
     ],
@@ -160,5 +173,5 @@ export function getSectionsByGroup(group: NavGroupId): WorkspaceSection[] {
 }
 
 export function getPlannedManagementSections(): WorkspaceSection[] {
-  return WORKSPACE_SECTIONS.filter((section) => section.id !== 'dashboard');
+  return WORKSPACE_SECTIONS.filter((section) => !section.implemented);
 }

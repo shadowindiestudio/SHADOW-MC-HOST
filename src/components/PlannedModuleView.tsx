@@ -19,7 +19,7 @@ export const PlannedModuleView: React.FC<PlannedModuleViewProps> = ({
           <span aria-hidden="true">·</span>
           <span>Not yet implemented</span>
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-50 text-balance">
+        <h1 className="text-2xl font-semibold text-slate-50 text-balance">
           {section.label}
         </h1>
         <p className="text-sm sm:text-[15px] text-slate-400 max-w-2xl leading-relaxed">
@@ -29,11 +29,11 @@ export const PlannedModuleView: React.FC<PlannedModuleViewProps> = ({
 
       <section
         aria-labelledby="planned-empty-heading"
-        className="rounded-lg border border-slate-800/90 bg-[#111622] p-6 sm:p-7 space-y-6"
+        className="deepslate-panel rounded-[6px] p-6 sm:p-7 space-y-6"
       >
         <div className="space-y-2.5">
           <div className="flex items-center gap-2.5">
-            <Compass className="w-5 h-5 text-blue-400 shrink-0" />
+            <Compass className="w-5 h-5 text-emerald-400 shrink-0" />
             <h2
               id="planned-empty-heading"
               className="text-base font-semibold text-slate-100"
@@ -46,14 +46,14 @@ export const PlannedModuleView: React.FC<PlannedModuleViewProps> = ({
           </p>
         </div>
 
-        <div className="border-t border-slate-800/70 pt-5 space-y-3">
+        <div className="border-t border-[#232B36] pt-5 space-y-3">
           <h3 className="text-xs font-medium text-slate-400">
             Required development prerequisites
           </h3>
           <ul className="space-y-2 text-sm text-slate-300">
             {section.prerequisites.map((req, index) => (
               <li key={req} className="flex items-baseline gap-3">
-                <span className="text-xs font-mono-tabular text-slate-500">
+                <span className="text-xs font-mono-tabular text-emerald-400/80">
                   0{index + 1}.
                 </span>
                 <span>{req}</span>
@@ -62,11 +62,11 @@ export const PlannedModuleView: React.FC<PlannedModuleViewProps> = ({
           </ul>
         </div>
 
-        <div className="border-t border-slate-800/70 pt-5 flex items-center justify-between gap-4">
+        <div className="border-t border-[#232B36] pt-5 flex items-center justify-between gap-4">
           <button
             type="button"
             onClick={() => onReturnToDashboard('dashboard')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700/80 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-blue-500"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-[5px] text-sm font-medium bg-[#171D25] hover:bg-[#1E2530] text-slate-100 border border-[#2B3543] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-emerald-500"
           >
             <ArrowLeft className="w-4 h-4 text-slate-300" />
             <span>Return to Dashboard</span>

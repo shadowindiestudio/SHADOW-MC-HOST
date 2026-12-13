@@ -1,4 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { JavaScanReport, validateJavaScanReport } from './javaRuntime';
 
 export interface AppFoundationInfo {
   appName: string;
@@ -19,6 +20,15 @@ export interface RuntimeBridgeState {
   connected: boolean;
   loading: boolean;
   info: AppFoundationInfo | null;
+  error: CommandError | null;
+  checkedAt: string | null;
+}
+
+export interface JavaScanState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  hasScanned: boolean;
+  report: JavaScanReport | null;
   error: CommandError | null;
   checkedAt: string | null;
 }
@@ -78,14 +88,30 @@ export function isTauriRuntime(): boolean {
   }
 }
 
-export async function fetchRuntimeBridgeState(): Promise<RuntimeBridgeState> {
-  const checkedAt = new Date().toLocaleTimeString([], {
+export interface TauriBridgeAdapter {
+  isTauri: () => boolean;
+  invokeCmd: (cmd: string) => Promise<unknown>;
+}
+
+const DEFAULT_ADAPTER: TauriBridgeAdapter = {
+  isTauri: isTauriRuntime,
+  invokeCmd: (cmd: string) => invoke<unknown>(cmd),
+};
+
+function formatCheckTimestamp(): string {
+  return new Date().toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   });
+}
 
-  if (!isTauriRuntime()) {
+export async function fetchRuntimeBridgeState(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<RuntimeBridgeState> {
+  const checkedAt = formatCheckTimestamp();
+
+  if (!adapter.isTauri()) {
     return {
       mode: 'browser-preview',
       connected: false,
@@ -97,7 +123,7 @@ export async function fetchRuntimeBridgeState(): Promise<RuntimeBridgeState> {
   }
 
   try {
-    const raw = await invoke<unknown>('get_app_foundation_info');
+    const raw = await adapter.invokeCmd('get_app_foundation_info');
     const info = validateFoundationInfo(raw);
     if (!info) {
       return {
@@ -126,6 +152,58 @@ export async function fetchRuntimeBridgeState(): Promise<RuntimeBridgeState> {
       connected: false,
       loading: false,
       info: null,
+      error: parseTauriCommandError(err),
+      checkedAt,
+    };
+  }
+}
+
+export async function scanJavaInstallations(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<JavaScanState> {
+  const checkedAt = formatCheckTimestamp();
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      hasScanned: false,
+      report: null,
+      error: null,
+      checkedAt,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('scan_java_installations');
+    const report = validateJavaScanReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        hasScanned: true,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected Java scan report payload.',
+        },
+        checkedAt,
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      hasScanned: true,
+      report,
+      error: null,
+      checkedAt,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      hasScanned: true,
+      report: null,
       error: parseTauriCommandError(err),
       checkedAt,
     };

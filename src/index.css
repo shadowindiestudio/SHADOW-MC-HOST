@@ -4,6 +4,11 @@
   :root {
     --font-sans: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg-deepslate-void: #0b0e11;
+    --bg-deepslate-panel: #11151b;
+    --bg-deepslate-elevated: #171d25;
+    --border-stone: #232b36;
+    --accent-emerald: #10b981;
     color-scheme: dark;
   }
 
@@ -13,8 +18,8 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    background-color: #0b0e14;
-    color: #e2e8f0;
+    background-color: var(--bg-deepslate-void);
+    color: #e6edf3;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -30,21 +35,28 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle desktop scrollbar */
+/* Restrained deepslate pixel-chamfer corner detail for key desktop surfaces */
+.deepslate-panel {
+  background-color: var(--bg-deepslate-panel);
+  border: 1px solid var(--border-stone);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.03);
+}
+
+/* Subtle deepslate desktop scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0e14;
+  background: #0b0e11;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #252f42;
-  border-radius: 4px;
+  background: #252e3a;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #33415c;
+  background: #334050;
 }

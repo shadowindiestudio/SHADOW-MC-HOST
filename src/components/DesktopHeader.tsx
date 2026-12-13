@@ -24,13 +24,13 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
       : 'Browser Preview · Tauri IPC Inactive';
 
   return (
-    <header className="h-14 shrink-0 bg-[#0F141F] border-b border-slate-800/80 px-4 sm:px-6 flex items-center justify-between gap-4">
+    <header className="h-14 shrink-0 bg-[#11151B] border-b border-[#232B36] px-4 sm:px-6 flex items-center justify-between gap-4">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
-          className="flex md:hidden items-center justify-center w-9 h-9 rounded-md text-slate-300 hover:bg-slate-800/70 transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-blue-500"
+          className="flex md:hidden items-center justify-center w-9 h-9 rounded-[5px] text-slate-300 hover:bg-[#171D25] transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-emerald-500"
         >
           <Menu className="w-4 h-4" />
         </button>
@@ -57,10 +57,10 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
           type="button"
           onClick={onRefreshBridge}
           disabled={bridgeState.loading}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/90 hover:bg-slate-700/90 text-slate-100 border border-slate-700/80 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-blue-500"
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[5px] text-xs font-medium bg-[#171D25] hover:bg-[#1E2530] text-slate-100 border border-[#2B3543] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
         >
           <RefreshCw
-            className={`w-3.5 h-3.5 text-blue-400 ${
+            className={`w-3.5 h-3.5 text-emerald-400 ${
               bridgeState.loading ? 'animate-spin' : ''
             }`}
           />
