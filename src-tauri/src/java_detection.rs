@@ -72,8 +72,14 @@ struct CandidateExecutable {
 }
 
 pub fn scan_java_installations() -> JavaScanReport {
+    scan_java_installations_with_managed_root(None)
+}
+
+pub fn scan_java_installations_with_managed_root(
+    managed_java_root: Option<&Path>,
+) -> JavaScanReport {
     let mut checked_locations = Vec::new();
-    let candidates = collect_java_candidates(&mut checked_locations);
+    let candidates = collect_java_candidates(&mut checked_locations, managed_java_root);
 
     let mut installations: Vec<JavaInstallation> = candidates
         .into_iter()
@@ -101,6 +107,14 @@ pub fn scan_java_installations() -> JavaScanReport {
     }
 }
 
+pub fn inspect_single_executable_path(path: &Path, source_label: &str) -> JavaInstallation {
+    let candidate = CandidateExecutable {
+        path: path.to_path_buf(),
+        sources: vec![source_label.to_string()],
+    };
+    inspect_candidate(&candidate)
+}
+
 fn status_rank(status: JavaValidationStatus) -> u8 {
     match status {
         JavaValidationStatus::DetectedValid => 0,
@@ -123,9 +137,35 @@ fn is_windows_store_alias(path: &Path) -> bool {
         || lower.contains("/microsoft/windowsapps/")
 }
 
-fn collect_java_candidates(checked_locations: &mut Vec<String>) -> Vec<CandidateExecutable> {
+fn collect_java_candidates(
+    checked_locations: &mut Vec<String>,
+    managed_java_root: Option<&Path>,
+) -> Vec<CandidateExecutable> {
     let mut raw_candidates: Vec<(PathBuf, String)> = Vec::new();
     let exe_name = executable_filename();
+
+    if let Some(managed_root) = managed_java_root {
+        let label = format!("App-Managed Java ({})", managed_root.display());
+        checked_locations.push(label);
+        if managed_root.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(managed_root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let name_str = entry.file_name().to_string_lossy().to_string();
+                        if name_str.starts_with(".staging_") {
+                            continue;
+                        }
+                        let bin_exe = path.join("bin").join(exe_name);
+                        if bin_exe.exists() {
+                            raw_candidates
+                                .push((bin_exe, "App-Managed Java Runtime".to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if let Some(java_home_raw) = env::var_os("JAVA_HOME") {
         let trimmed = java_home_raw.to_string_lossy().trim().to_string();

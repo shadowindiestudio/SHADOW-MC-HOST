@@ -72,6 +72,7 @@ test('validatePaperVersionBuildsReport validates builds and rejects invalid buil
         fileName: 'paper-1.21.11-133.jar',
         fileSizeBytes: 52000000,
         sha256: 'abc123',
+        downloadUrl: 'https://fill-data.papermc.io/v1/objects/abc123/paper-1.21.11-133.jar',
         commitCount: 2,
         latestCommitSummary: 'Fix chunk loading bug',
       },
@@ -79,6 +80,7 @@ test('validatePaperVersionBuildsReport validates builds and rejects invalid buil
   });
   assert.ok(valid);
   assert.equal(valid.builds.length, 1);
+  assert.match(valid.builds[0].downloadUrl ?? '', /^https:\/\/fill-data\.papermc\.io\//);
 
   assert.equal(
     validatePaperVersionBuildsReport({

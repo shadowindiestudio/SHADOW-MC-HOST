@@ -3,13 +3,54 @@ use crate::error::{AppError, AppResult};
 use crate::java_compatibility::{
     assess_compatibility, JavaCompatibilityCandidate, PaperJavaCompatibilityReport,
 };
-use crate::java_detection::{scan_java_installations as run_java_scan, JavaScanReport};
+use crate::java_detection::{
+    scan_java_installations_with_managed_root, JavaScanReport,
+};
+use crate::java_installer::{
+    resolve_managed_java_root, GetJavaInstallOptionsInput, JavaInstallJobStatus,
+    JavaInstallManager, JavaInstallOptionsReport, OperationIdInput, StartJavaInstallInput,
+};
 use crate::papermc::{
     get_papermc_version_details as fetch_papermc_version_details,
     get_papermc_versions as fetch_papermc_versions, validate_minecraft_version, PaperCacheState,
     PaperVersionBuildsReport, PaperVersionsCatalog,
 };
-use tauri::State;
+use crate::prerequisites::{
+    build_prerequisites_report, EvaluatePrerequisitesInput, PrerequisitesReport,
+};
+use crate::profile_storage::{
+    complete_onboarding_in_dir, load_profile_state_from_dir, reset_corrupted_profile_in_dir,
+    save_onboarding_draft_in_dir, update_local_profile_in_dir, CompleteOnboardingInput,
+    SaveOnboardingDraftInput, StartupProfileState, UpdateProfileInput,
+};
+use crate::readiness::{
+    check_papermc_network_availability as probe_papermc_network,
+    get_system_readiness_snapshot_in_dir, NetworkAvailabilityReport, SystemReadinessSnapshot,
+};
+use crate::server_instances::{
+    create_server_instance_in_dir, delete_server_instance_in_dir, list_server_instances_in_dir,
+    open_instance_folder_in_dir, read_instance_record_in_dir, recover_instance_metadata_in_dir,
+    resolve_instances_root, resolve_managed_instance_dir, update_server_instance_in_dir,
+    validate_instance_id, verify_existing_instance_containment, CreateServerInstanceInput,
+    DeleteServerInstanceInput, DeleteServerInstanceResult, InstanceIdInput,
+    ServerInstanceMutationResult, ServerInstancesListReport, UpdateServerInstanceInput,
+};
+use crate::server_lifecycle::{
+    accept_instance_eula_in_dir, get_instance_lifecycle_snapshot_in_dir,
+    initialize_server_instance_in_dir, reconcile_instance_list_report, AcceptEulaInput,
+    ConsoleOutputReport, ForceStopServerInput, InstanceLifecycleSnapshot, PaperDownloadProgress,
+    ServerDownloadManager, ServerProcessManager, StartPaperDownloadInput,
+};
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager, State};
+
+fn resolve_app_data_dir(app: &AppHandle) -> AppResult<PathBuf> {
+    app.path().app_data_dir().map_err(|err| {
+        AppError::Internal(format!(
+            "Could not resolve application data directory: {err}"
+        ))
+    })
+}
 
 #[tauri::command]
 pub fn get_app_foundation_info() -> AppResult<AppFoundationInfo> {
@@ -17,10 +58,17 @@ pub fn get_app_foundation_info() -> AppResult<AppFoundationInfo> {
 }
 
 #[tauri::command]
-pub async fn scan_java_installations() -> AppResult<JavaScanReport> {
-    tauri::async_runtime::spawn_blocking(run_java_scan)
-        .await
-        .map_err(|err| AppError::Internal(format!("Java scan task failed: {err}")))
+pub async fn scan_java_installations(app: AppHandle) -> AppResult<JavaScanReport> {
+    let managed_root = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|d| resolve_managed_java_root(&d));
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_java_installations_with_managed_root(managed_root.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Java scan task failed: {err}")))
 }
 
 #[tauri::command]
@@ -56,4 +104,423 @@ pub fn assess_papermc_java_compatibility(
         authoritative_min,
         &installations,
     ))
+}
+
+#[tauri::command]
+pub async fn load_onboarding_profile_state(app: AppHandle) -> AppResult<StartupProfileState> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || load_profile_state_from_dir(&data_dir))
+        .await
+        .map_err(|err| AppError::Internal(format!("Profile load task failed: {err}")))
+}
+
+#[tauri::command]
+pub async fn save_onboarding_draft(
+    app: AppHandle,
+    draft: SaveOnboardingDraftInput,
+) -> AppResult<StartupProfileState> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || save_onboarding_draft_in_dir(&data_dir, draft))
+        .await
+        .map_err(|err| AppError::Internal(format!("Onboarding draft save failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn complete_onboarding_profile(
+    app: AppHandle,
+    input: CompleteOnboardingInput,
+) -> AppResult<StartupProfileState> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || complete_onboarding_in_dir(&data_dir, input))
+        .await
+        .map_err(|err| AppError::Internal(format!("Profile completion task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn update_local_profile(
+    app: AppHandle,
+    input: UpdateProfileInput,
+) -> AppResult<StartupProfileState> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || update_local_profile_in_dir(&data_dir, input))
+        .await
+        .map_err(|err| AppError::Internal(format!("Profile update task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn reset_corrupted_profile(app: AppHandle) -> AppResult<StartupProfileState> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || reset_corrupted_profile_in_dir(&data_dir))
+        .await
+        .map_err(|err| AppError::Internal(format!("Profile reset task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn get_system_readiness_snapshot(app: AppHandle) -> AppResult<SystemReadinessSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || get_system_readiness_snapshot_in_dir(&data_dir))
+        .await
+        .map_err(|err| AppError::Internal(format!("System readiness check failed: {err}")))
+}
+
+#[tauri::command]
+pub async fn check_papermc_network_availability(
+    cache: State<'_, PaperCacheState>,
+) -> AppResult<NetworkAvailabilityReport> {
+    Ok(probe_papermc_network(cache.client()).await)
+}
+
+#[tauri::command]
+pub async fn evaluate_prerequisites(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    installer: State<'_, JavaInstallManager>,
+    input: EvaluatePrerequisitesInput,
+) -> AppResult<PrerequisitesReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let authoritative_min = match input.selected_paper_version.as_deref() {
+        Some(raw_ver) => {
+            let valid_ver = validate_minecraft_version(raw_ver)?;
+            cache
+                .get_cached_minimum_java(&valid_ver)
+                .unwrap_or(input.minimum_java_version)
+        }
+        None => input.minimum_java_version,
+    };
+    let install_hint = installer.current_summary_hint();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile_state = load_profile_state_from_dir(&data_dir);
+        let readiness = get_system_readiness_snapshot_in_dir(&data_dir);
+        build_prerequisites_report(
+            &profile_state,
+            &readiness,
+            input.selected_paper_version.as_deref(),
+            authoritative_min,
+            input.java_scan_run,
+            &input.installations,
+            input.network_checked,
+            input.network_reachable,
+            install_hint.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Prerequisite evaluation failed: {err}")))
+}
+
+#[tauri::command]
+pub async fn get_java_install_options(
+    app: AppHandle,
+    installer: State<'_, JavaInstallManager>,
+    input: GetJavaInstallOptionsInput,
+) -> AppResult<JavaInstallOptionsReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let info = get_foundation_info();
+    installer
+        .fetch_install_options(&data_dir, input.target_major_version, info.host_os, info.host_arch)
+        .await
+}
+
+#[tauri::command]
+pub fn start_managed_java_install(
+    installer: State<'_, JavaInstallManager>,
+    input: StartJavaInstallInput,
+) -> AppResult<JavaInstallJobStatus> {
+    installer.start_install(input)
+}
+
+#[tauri::command]
+pub fn get_java_install_progress(
+    installer: State<'_, JavaInstallManager>,
+    operation_id: Option<String>,
+) -> AppResult<Option<JavaInstallJobStatus>> {
+    installer.get_progress(operation_id.as_deref())
+}
+
+#[tauri::command]
+pub fn cancel_managed_java_install(
+    installer: State<'_, JavaInstallManager>,
+    input: OperationIdInput,
+) -> AppResult<JavaInstallJobStatus> {
+    installer.cancel_install(&input.operation_id)
+}
+
+#[tauri::command]
+pub fn reset_java_install_state(installer: State<'_, JavaInstallManager>) -> AppResult<()> {
+    installer.reset_finished_state()
+}
+
+#[tauri::command]
+pub async fn list_server_instances(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+) -> AppResult<ServerInstancesListReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner();
+    let mut report = list_server_instances_in_dir(&data_dir)?;
+    reconcile_instance_list_report(&data_dir, &mut report, pm);
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn create_server_instance(
+    app: AppHandle,
+    input: CreateServerInstanceInput,
+) -> AppResult<ServerInstanceMutationResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || create_server_instance_in_dir(&data_dir, input))
+        .await
+        .map_err(|err| AppError::Internal(format!("Instance creation task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn update_server_instance(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: UpdateServerInstanceInput,
+) -> AppResult<ServerInstanceMutationResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
+    if process_manager.is_instance_active(&valid_id) {
+        return Err(AppError::InvalidInput(
+            "Stop the server instance before editing its settings.".to_string(),
+        ));
+    }
+    if download_manager.is_instance_downloading(&valid_id) {
+        return Err(AppError::InvalidInput(
+            "Wait for the PaperMC download to complete before editing this instance.".to_string(),
+        ));
+    }
+    let data_dir = resolve_app_data_dir(&app)?;
+    let mut result = update_server_instance_in_dir(&data_dir, input)?;
+    reconcile_instance_list_report(&data_dir, &mut result.report, process_manager.inner());
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn delete_server_instance(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: DeleteServerInstanceInput,
+) -> AppResult<DeleteServerInstanceResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
+    if process_manager.is_instance_active(&valid_id) {
+        return Err(AppError::InvalidInput(
+            "Stop the server instance before deleting its folder.".to_string(),
+        ));
+    }
+    if download_manager.is_instance_downloading(&valid_id) {
+        return Err(AppError::InvalidInput(
+            "Cancel or wait for the PaperMC download before deleting this instance.".to_string(),
+        ));
+    }
+    let data_dir = resolve_app_data_dir(&app)?;
+    let mut result = delete_server_instance_in_dir(&data_dir, input)?;
+    reconcile_instance_list_report(&data_dir, &mut result.report, process_manager.inner());
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn open_instance_folder(
+    app: AppHandle,
+    input: InstanceIdInput,
+) -> AppResult<String> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open_instance_folder_in_dir(&data_dir, &input.instance_id)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Open instance folder task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn recover_instance_metadata(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: InstanceIdInput,
+) -> AppResult<ServerInstanceMutationResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let mut result = recover_instance_metadata_in_dir(&data_dir, &input.instance_id)?;
+    reconcile_instance_list_report(&data_dir, &mut result.report, process_manager.inner());
+    Ok(result)
+}
+
+async fn resolve_instance_minimum_java(
+    data_dir: &PathBuf,
+    cache: &PaperCacheState,
+    instance_id: &str,
+) -> AppResult<Option<u32>> {
+    let valid_id = validate_instance_id(instance_id)?;
+    let root = resolve_instances_root(data_dir);
+    let dir = resolve_managed_instance_dir(&root, &valid_id)?;
+    let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
+    let record =
+        read_instance_record_in_dir(&canonical_dir, &valid_id).map_err(AppError::InvalidInput)?;
+
+    if let Some(cached) = cache.get_cached_minimum_java(&record.minecraft_version) {
+        return Ok(cached);
+    }
+
+    Ok(
+        fetch_papermc_version_details(cache, &record.minecraft_version, false)
+            .await
+            .ok()
+            .and_then(|r| r.minimum_java_version),
+    )
+}
+
+#[tauri::command]
+pub async fn get_instance_lifecycle_status(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: InstanceIdInput,
+) -> AppResult<InstanceLifecycleSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    get_instance_lifecycle_snapshot_in_dir(
+        &data_dir,
+        &input.instance_id,
+        min_java,
+        process_manager.inner(),
+        Some(download_manager.inner()),
+    )
+}
+
+#[tauri::command]
+pub async fn start_papermc_server_download(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: StartPaperDownloadInput,
+) -> AppResult<PaperDownloadProgress> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    download_manager
+        .start_download(data_dir, &cache, process_manager.inner(), input)
+        .await
+}
+
+#[tauri::command]
+pub fn get_papermc_download_progress(
+    download_manager: State<'_, ServerDownloadManager>,
+    instance_id: String,
+) -> AppResult<Option<PaperDownloadProgress>> {
+    download_manager.get_progress(&instance_id)
+}
+
+#[tauri::command]
+pub fn cancel_papermc_download(
+    download_manager: State<'_, ServerDownloadManager>,
+    input: InstanceIdInput,
+) -> AppResult<Option<PaperDownloadProgress>> {
+    download_manager.cancel_download(&input.instance_id)
+}
+
+#[tauri::command]
+pub async fn accept_instance_eula(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: AcceptEulaInput,
+) -> AppResult<InstanceLifecycleSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    accept_instance_eula_in_dir(
+        &data_dir,
+        &input.instance_id,
+        input.accepted,
+        process_manager.inner(),
+        download_manager.inner(),
+    )?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    get_instance_lifecycle_snapshot_in_dir(
+        &data_dir,
+        &input.instance_id,
+        min_java,
+        process_manager.inner(),
+        Some(download_manager.inner()),
+    )
+}
+
+#[tauri::command]
+pub async fn initialize_server_instance(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: InstanceIdInput,
+) -> AppResult<InstanceLifecycleSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    initialize_server_instance_in_dir(
+        &data_dir,
+        &input.instance_id,
+        min_java,
+        process_manager.inner(),
+        download_manager.inner(),
+    )?;
+    get_instance_lifecycle_snapshot_in_dir(
+        &data_dir,
+        &input.instance_id,
+        min_java,
+        process_manager.inner(),
+        Some(download_manager.inner()),
+    )
+}
+
+#[tauri::command]
+pub async fn start_server_instance(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    input: InstanceIdInput,
+) -> AppResult<InstanceLifecycleSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    process_manager.start_server_instance(
+        &data_dir,
+        &input.instance_id,
+        min_java,
+        download_manager.inner(),
+    )
+}
+
+#[tauri::command]
+pub async fn stop_server_instance(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    input: InstanceIdInput,
+) -> AppResult<InstanceLifecycleSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    process_manager.stop_server_instance(&data_dir, &input.instance_id, min_java)
+}
+
+#[tauri::command]
+pub async fn force_stop_server_instance(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    input: ForceStopServerInput,
+) -> AppResult<InstanceLifecycleSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    process_manager.force_stop_server_instance(&data_dir, input, min_java)
+}
+
+#[tauri::command]
+pub async fn get_instance_console_output(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    input: InstanceIdInput,
+) -> AppResult<ConsoleOutputReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id).await?;
+    process_manager.get_console_output(&data_dir, &input.instance_id, min_java)
 }

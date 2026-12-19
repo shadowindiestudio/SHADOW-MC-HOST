@@ -30,10 +30,10 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'dashboard',
     label: 'Dashboard',
     group: 'workspace',
-    stageLabel: 'Stage 03 · PaperMC & Java Compatibility',
+    stageLabel: 'Stage 07 · Server Lifecycle',
     implemented: true,
     summary:
-      'Desktop workspace overview, Java runtime readiness, and PaperMC version discovery.',
+      'Desktop workspace overview, Java runtime readiness, PaperMC compatibility, and local server instances.',
     emptyStateTitle: 'No PaperMC server instances configured',
     emptyStateDescription:
       'Server downloading, instance creation, and startup controls will be added in upcoming stages once PaperMC version compatibility is verified.',
@@ -73,17 +73,14 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'instances',
     label: 'Server Instances',
     group: 'management',
-    stageLabel: 'Planned module',
-    implemented: false,
+    stageLabel: 'Stage 07 · Active Module',
+    implemented: true,
     summary:
-      'Create, organize, start, stop, and monitor local PaperMC server directories on Windows.',
-    emptyStateTitle: 'Server instance management is not yet implemented',
+      'Create local PaperMC instances, download verified server JARs, accept the Minecraft EULA, and run controlled server processes.',
+    emptyStateTitle: 'No PaperMC server instances created yet',
     emptyStateDescription:
-      'This workspace will list your local PaperMC server folders, allocated memory settings, port assignments, and process controls once PaperMC download and setup is built.',
-    prerequisites: [
-      'PaperMC build download and local folder setup',
-      'Safe child-process lifecycle management',
-    ],
+      'Create a dedicated local server instance folder with PaperMC version metadata, Java runtime assignment, and memory settings.',
+    prerequisites: [],
   },
   {
     id: 'console',

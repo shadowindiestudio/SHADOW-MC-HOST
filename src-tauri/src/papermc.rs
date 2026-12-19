@@ -68,6 +68,7 @@ pub struct PaperBuildSummary {
     pub file_name: Option<String>,
     pub file_size_bytes: Option<u64>,
     pub sha256: Option<String>,
+    pub download_url: Option<String>,
     pub commit_count: usize,
     pub latest_commit_summary: Option<String>,
 }
@@ -133,6 +134,10 @@ impl Default for PaperCacheState {
 }
 
 impl PaperCacheState {
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     pub fn get_cached_minimum_java(&self, version_id: &str) -> Option<Option<u32>> {
         let guard = self.inner.lock().ok()?;
         let entry = guard.version_details.get(version_id)?;
@@ -237,6 +242,53 @@ fn current_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+pub const APPROVED_PAPERMC_DOWNLOAD_HOSTS: &[&str] =
+    &["fill.papermc.io", "fill-data.papermc.io"];
+
+pub(crate) fn validate_parsed_papermc_url(url: &reqwest::Url) -> AppResult<()> {
+    if url.scheme() != "https" {
+        return Err(AppError::InvalidInput(
+            "Refused non-HTTPS PaperMC download URL.".to_string(),
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(AppError::InvalidInput(
+            "Refused PaperMC download URL with embedded credentials.".to_string(),
+        ));
+    }
+    if let Some(port) = url.port() {
+        if port != 443 {
+            return Err(AppError::InvalidInput(
+                "Refused PaperMC download URL with non-standard HTTPS port.".to_string(),
+            ));
+        }
+    }
+    let Some(host) = url.host_str() else {
+        return Err(AppError::InvalidInput(
+            "PaperMC download URL is missing a hostname.".to_string(),
+        ));
+    };
+    let host_lower = host.to_ascii_lowercase();
+    if !APPROVED_PAPERMC_DOWNLOAD_HOSTS
+        .iter()
+        .any(|allowed| *allowed == host_lower)
+    {
+        return Err(AppError::InvalidInput(format!(
+            "Refused unapproved PaperMC download host '{host_lower}'."
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_papermc_download_url(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
+        AppError::InvalidInput("PaperMC download URL could not be parsed.".to_string())
+    })?;
+    validate_parsed_papermc_url(&parsed)?;
+    Ok(trimmed.to_string())
+}
+
 pub fn validate_minecraft_version(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -244,7 +296,7 @@ pub fn validate_minecraft_version(raw: &str) -> AppResult<String> {
             "Minecraft version cannot be empty.".to_string(),
         ));
     }
-    if trimmed.len() > 40 {
+    if trimmed.len() > 32 {
         return Err(AppError::InvalidInput(
             "Minecraft version identifier is too long.".to_string(),
         ));
@@ -252,6 +304,15 @@ pub fn validate_minecraft_version(raw: &str) -> AppResult<String> {
     if trimmed.contains("..") {
         return Err(AppError::InvalidInput(
             "Minecraft version contains an invalid sequence.".to_string(),
+        ));
+    }
+    if !trimmed
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+    {
+        return Err(AppError::InvalidInput(
+            "Minecraft version must begin with a version number.".to_string(),
         ));
     }
     if !trimmed
@@ -508,6 +569,7 @@ struct RawBuildCommit {
 struct RawBuildDownload {
     name: Option<String>,
     size: Option<u64>,
+    url: Option<String>,
     checksums: Option<RawBuildChecksums>,
 }
 
@@ -704,6 +766,9 @@ pub fn parse_builds_json(raw: &str) -> AppResult<Vec<PaperBuildSummary>> {
             .and_then(|c| c.sha256.as_ref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let download_url = server_dl
+            .and_then(|d| d.url.as_ref())
+            .and_then(|raw_url| validate_papermc_download_url(raw_url).ok());
 
         let commit_count = entry.commits.len();
         let latest_commit_summary = entry
@@ -721,6 +786,7 @@ pub fn parse_builds_json(raw: &str) -> AppResult<Vec<PaperBuildSummary>> {
             file_name,
             file_size_bytes,
             sha256,
+            download_url,
             commit_count,
             latest_commit_summary,
         });
@@ -758,6 +824,8 @@ mod tests {
         assert_eq!(validate_minecraft_version(" 1.21.11 ").unwrap(), "1.21.11");
         assert_eq!(validate_minecraft_version("26.3-rc-3").unwrap(), "26.3-rc-3");
         assert!(validate_minecraft_version("").is_err());
+        assert!(validate_minecraft_version("abc").is_err());
+        assert!(validate_minecraft_version(&"1".repeat(33)).is_err());
         assert!(validate_minecraft_version("../etc").is_err());
         assert!(validate_minecraft_version("1.21/builds").is_err());
         assert!(validate_minecraft_version("1.21?foo=bar").is_err());
@@ -875,6 +943,7 @@ mod tests {
                     "server:default": {
                         "name": "paper-1.21.11-133.jar",
                         "size": 52000000,
+                        "url": "https://fill-data.papermc.io/v1/objects/abc123/paper-1.21.11-133.jar",
                         "checksums": { "sha256": "abc123" }
                     }
                 }
@@ -886,9 +955,15 @@ mod tests {
         assert_eq!(builds[0].id, 133);
         assert_eq!(builds[0].channel, PaperBuildChannel::Stable);
         assert_eq!(builds[0].file_name.as_deref(), Some("paper-1.21.11-133.jar"));
+        assert_eq!(
+            builds[0].download_url.as_deref(),
+            Some("https://fill-data.papermc.io/v1/objects/abc123/paper-1.21.11-133.jar")
+        );
         assert_eq!(builds[0].latest_commit_summary.as_deref(), Some("Fix chunk loading bug"));
         assert_eq!(builds[1].id, 132);
         assert_eq!(builds[1].channel, PaperBuildChannel::Beta);
+        assert!(validate_papermc_download_url("https://evil.example/paper.jar").is_err());
+        assert!(validate_papermc_download_url("http://fill-data.papermc.io/paper.jar").is_err());
     }
 
     #[test]

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Coffee,
+  Download,
   FolderSearch,
   RefreshCw,
   XCircle,
@@ -25,6 +26,7 @@ interface JavaRuntimeViewProps {
   javaScanState: JavaScanState;
   onScanJava: () => void;
   onOpenPaperMc?: () => void;
+  onOpenJavaInstaller?: () => void;
 }
 
 export const JavaRuntimeView: React.FC<JavaRuntimeViewProps> = ({
@@ -32,6 +34,7 @@ export const JavaRuntimeView: React.FC<JavaRuntimeViewProps> = ({
   javaScanState,
   onScanJava,
   onOpenPaperMc,
+  onOpenJavaInstaller,
 }) => {
   const [filter, setFilter] = useState<JavaFilterOption>('all');
   const [showLocations, setShowLocations] = useState(false);
@@ -93,23 +96,35 @@ export const JavaRuntimeView: React.FC<JavaRuntimeViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onScanJava}
-          disabled={javaScanState.loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[12px] font-semibold bg-[#E6E8EB] hover:bg-white text-[#101214] border border-[#E6E8EB] transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${javaScanState.loading ? 'animate-spin' : ''}`}
-          />
-          <span>
-            {javaScanState.loading
-              ? 'Scanning Java...'
-              : javaScanState.hasScanned
-                ? 'Refresh Java Scan'
-                : 'Scan Java Installations'}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+          {onOpenJavaInstaller && (
+            <button
+              type="button"
+              onClick={onOpenJavaInstaller}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+            >
+              <Download className="w-3.5 h-3.5 text-[#9AA3AD]" />
+              <span>Install Managed Java</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onScanJava}
+            disabled={javaScanState.loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[12px] font-semibold bg-[#E6E8EB] hover:bg-white text-[#101214] border border-[#E6E8EB] transition-colors whitespace-nowrap disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${javaScanState.loading ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {javaScanState.loading
+                ? 'Scanning Java...'
+                : javaScanState.hasScanned
+                  ? 'Refresh Java Scan'
+                  : 'Scan Java Installations'}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Browser Preview Honest Notice */}
@@ -351,9 +366,21 @@ export const JavaRuntimeView: React.FC<JavaRuntimeViewProps> = ({
                   {section.emptyStateDescription}
                 </p>
                 <p className="text-[11px] text-[#707984]">
-                  SHADOW MC HOST performs read-only detection and will not
-                  modify your system or install Java automatically.
+                  SHADOW MC HOST performs read-only detection and never installs
+                  Java automatically without your approval.
                 </p>
+                {onOpenJavaInstaller && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={onOpenJavaInstaller}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#9AA3AD]" />
+                      <span>Review Guided Java Installation</span>
+                    </button>
+                  </div>
+                )}
               </section>
             ) : (
               <section

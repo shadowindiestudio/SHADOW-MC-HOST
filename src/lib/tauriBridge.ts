@@ -12,6 +12,57 @@ import {
   validatePaperVersionBuildsReport,
   validatePaperVersionsCatalog,
 } from './papermc';
+import {
+  AppPreferences,
+  NetworkAvailabilityReport,
+  OnboardingStepId,
+  PROFILE_SCHEMA_VERSION,
+  PreferredLanguageId,
+  ProfileAvatarId,
+  StartupProfileState,
+  SystemReadinessSnapshot,
+  createDefaultPreferences,
+  isValidProfileId,
+  validateDisplayName,
+  validateDraftDisplayName,
+  validateNetworkAvailabilityReport,
+  validateStartupProfileState,
+  validateSystemReadinessSnapshot,
+} from './profile';
+import {
+  APPROVED_JAVA_MAJORS,
+  ApprovedJavaMajor,
+  JavaInstallJobStatus,
+  JavaInstallOptionsReport,
+  OFFICIAL_ADOPTIUM_URL,
+  PrerequisitesReport,
+  isActiveJavaInstallPhase,
+  validateJavaInstallJobStatus,
+  validateJavaInstallOptionsReport,
+  validatePrerequisitesReport,
+} from './prerequisites';
+import {
+  ConsoleOutputReport,
+  DeleteServerInstanceResult,
+  INSTANCE_SCHEMA_VERSION,
+  InstanceLifecycleSnapshot,
+  MINECRAFT_EULA_URL,
+  PaperDownloadProgress,
+  ServerInstanceMutationResult,
+  ServerInstanceRecord,
+  ServerInstancesListReport,
+  ServerSoftwareKind,
+  isValidInstanceId,
+  validateConsoleOutputReport,
+  validateDeleteServerInstanceResult,
+  validateInstanceLifecycleSnapshot,
+  validateInstanceName,
+  validateMemoryAllocation,
+  validateMinecraftVersionInput,
+  validatePaperDownloadProgress,
+  validateServerInstanceMutationResult,
+  validateServerInstancesListReport,
+} from './instances';
 
 export interface AppFoundationInfo {
   appName: string;
@@ -68,6 +119,124 @@ export interface PaperCompatibilityState {
   loading: boolean;
   report: PaperJavaCompatibilityReport | null;
   error: CommandError | null;
+}
+
+export interface ProfilePersistenceState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  saving: boolean;
+  startup: StartupProfileState | null;
+  error: CommandError | null;
+}
+
+export interface SystemReadinessState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  snapshot: SystemReadinessSnapshot | null;
+  error: CommandError | null;
+}
+
+export interface NetworkAvailabilityState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  hasChecked: boolean;
+  report: NetworkAvailabilityReport | null;
+  error: CommandError | null;
+}
+
+export interface PrerequisitesState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  report: PrerequisitesReport | null;
+  error: CommandError | null;
+}
+
+export interface JavaInstallOptionsState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  requestedMajor: number | null;
+  report: JavaInstallOptionsReport | null;
+  error: CommandError | null;
+}
+
+export interface JavaInstallJobState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  starting: boolean;
+  cancelling: boolean;
+  job: JavaInstallJobStatus | null;
+  error: CommandError | null;
+}
+
+export interface EvaluatePrerequisitesPayload {
+  selectedPaperVersion: string | null;
+  minimumJavaVersion: number | null;
+  javaScanRun: boolean;
+  installations: readonly JavaInstallation[];
+  networkChecked: boolean;
+  networkReachable: boolean | null;
+}
+
+export interface SaveOnboardingDraftPayload {
+  currentStep: OnboardingStepId;
+  profileId?: string | null;
+  displayName: string;
+  avatarId: ProfileAvatarId;
+  preferredLanguage: PreferredLanguageId;
+  preferences: AppPreferences;
+  javaCheckedDuringOnboarding: boolean;
+}
+
+export interface CompleteOnboardingPayload {
+  profileId?: string | null;
+  displayName: string;
+  avatarId: ProfileAvatarId;
+  preferredLanguage: PreferredLanguageId;
+  preferences: AppPreferences;
+}
+
+export interface UpdateLocalProfilePayload {
+  displayName: string;
+  avatarId: ProfileAvatarId;
+  preferredLanguage: PreferredLanguageId;
+  preferences: AppPreferences;
+}
+
+export interface ServerInstancesState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  mutating: boolean;
+  report: ServerInstancesListReport | null;
+  error: CommandError | null;
+}
+
+export interface CreateServerInstancePayload {
+  name: string;
+  minecraftVersion: string;
+  serverSoftware: ServerSoftwareKind;
+  paperBuildId: number | null;
+  selectedJavaId: string | null;
+  selectedJavaPath: string | null;
+  selectedJavaMajor: number | null;
+  memoryMinMb: number;
+  memoryMaxMb: number;
+}
+
+export interface UpdateServerInstancePayload {
+  instanceId: string;
+  name: string;
+  minecraftVersion: string;
+  paperBuildId: number | null;
+  selectedJavaId: string | null;
+  selectedJavaPath: string | null;
+  selectedJavaMajor: number | null;
+  memoryMinMb: number;
+  memoryMaxMb: number;
+}
+
+export interface DeleteServerInstancePayload {
+  instanceId: string;
+  confirmDelete: boolean;
+  confirmName: string;
 }
 
 export function parseTauriCommandError(err: unknown): CommandError {
@@ -404,6 +573,2264 @@ export async function assessPaperJavaCompatibility(
           code: 'INVALID_PAYLOAD',
           message:
             'Desktop backend returned an unexpected Java compatibility payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      report,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      report: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+const PREVIEW_STORAGE_KEY = 'shadow_mc_host_preview_profile_v1';
+
+function createInitialPreviewStartupState(): StartupProfileState {
+  return {
+    status: 'first_launch',
+    schemaVersion: PROFILE_SCHEMA_VERSION,
+    storageReady: false,
+    storageDirectory: 'Browser Preview Session (Tauri desktop required for Windows disk storage)',
+    profileFilePath: 'Session only (not written to Windows AppData)',
+    profile: null,
+    onboardingDraft: null,
+    corruptionError: null,
+  };
+}
+
+function readPreviewStartupState(): StartupProfileState {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) {
+      return createInitialPreviewStartupState();
+    }
+    const raw = window.sessionStorage.getItem(PREVIEW_STORAGE_KEY);
+    if (!raw) {
+      return createInitialPreviewStartupState();
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    const validated = validateStartupProfileState(parsed);
+    return validated ?? createInitialPreviewStartupState();
+  } catch {
+    return createInitialPreviewStartupState();
+  }
+}
+
+function writePreviewStartupState(state: StartupProfileState): StartupProfileState {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Ignore storage failures in restricted browser preview environments.
+  }
+  return state;
+}
+
+export function resetPreviewProfileSession(): StartupProfileState {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(PREVIEW_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures in restricted browser preview environments.
+  }
+  return createInitialPreviewStartupState();
+}
+
+export async function loadOnboardingProfileState(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ProfilePersistenceState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: readPreviewStartupState(),
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('load_onboarding_profile_state');
+    const startup = validateStartupProfileState(raw);
+    if (!startup) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        saving: false,
+        startup: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected startup profile payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function saveOnboardingDraft(
+  payload: SaveOnboardingDraftPayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ProfilePersistenceState> {
+  const nameCheck =
+    payload.currentStep === 'readiness' || payload.currentStep === 'summary'
+      ? validateDisplayName(payload.displayName)
+      : validateDraftDisplayName(payload.displayName);
+
+  if (!nameCheck.valid) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: nameCheck.error ?? 'Invalid display name.',
+      },
+    };
+  }
+
+  const trimmedProfileId =
+    typeof payload.profileId === 'string' ? payload.profileId.trim() : '';
+  if (trimmedProfileId.length > 0 && !isValidProfileId(trimmedProfileId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Local profile identifier format is invalid.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    const existing = readPreviewStartupState();
+    const profileId =
+      trimmedProfileId.length > 0
+        ? trimmedProfileId
+        : existing.onboardingDraft?.profileId ?? 'prof_preview_local';
+    const nextState: StartupProfileState = {
+      ...createInitialPreviewStartupState(),
+      status: 'interrupted_onboarding',
+      onboardingDraft: {
+        schemaVersion: PROFILE_SCHEMA_VERSION,
+        currentStep: payload.currentStep,
+        profileId,
+        displayName: nameCheck.normalized,
+        avatarId: payload.avatarId,
+        preferredLanguage: payload.preferredLanguage,
+        preferences: payload.preferences ?? createDefaultPreferences(),
+        javaCheckedDuringOnboarding: payload.javaCheckedDuringOnboarding,
+        updatedAtEpochMs: Date.now(),
+      },
+    };
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: writePreviewStartupState(nextState),
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('save_onboarding_draft', {
+      draft: {
+        currentStep: payload.currentStep,
+        profileId: trimmedProfileId.length > 0 ? trimmedProfileId : null,
+        displayName: nameCheck.normalized,
+        avatarId: payload.avatarId,
+        preferredLanguage: payload.preferredLanguage,
+        preferences: payload.preferences,
+        javaCheckedDuringOnboarding: payload.javaCheckedDuringOnboarding,
+      },
+    });
+    const startup = validateStartupProfileState(raw);
+    if (!startup) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        saving: false,
+        startup: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected onboarding draft payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function completeOnboardingProfile(
+  payload: CompleteOnboardingPayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ProfilePersistenceState> {
+  const nameCheck = validateDisplayName(payload.displayName);
+  if (!nameCheck.valid) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: nameCheck.error ?? 'Invalid display name.',
+      },
+    };
+  }
+
+  const trimmedProfileId =
+    typeof payload.profileId === 'string' ? payload.profileId.trim() : '';
+  if (trimmedProfileId.length > 0 && !isValidProfileId(trimmedProfileId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Local profile identifier format is invalid.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    const existing = readPreviewStartupState();
+    const now = Date.now();
+    const profileId =
+      trimmedProfileId.length > 0
+        ? trimmedProfileId
+        : existing.onboardingDraft?.profileId ??
+          existing.profile?.profileId ??
+          'prof_preview_local';
+    const nextState: StartupProfileState = {
+      ...createInitialPreviewStartupState(),
+      status: 'returning_user',
+      profile: {
+        schemaVersion: PROFILE_SCHEMA_VERSION,
+        profileId,
+        displayName: nameCheck.normalized,
+        avatarId: payload.avatarId,
+        preferredLanguage: payload.preferredLanguage,
+        preferences: payload.preferences,
+        createdAtEpochMs: existing.profile?.createdAtEpochMs ?? now,
+        updatedAtEpochMs: now,
+      },
+      onboardingDraft: null,
+    };
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: writePreviewStartupState(nextState),
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('complete_onboarding_profile', {
+      input: {
+        profileId: trimmedProfileId.length > 0 ? trimmedProfileId : null,
+        displayName: nameCheck.normalized,
+        avatarId: payload.avatarId,
+        preferredLanguage: payload.preferredLanguage,
+        preferences: payload.preferences,
+      },
+    });
+    const startup = validateStartupProfileState(raw);
+    if (!startup) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        saving: false,
+        startup: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected completed profile payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function updateLocalProfile(
+  payload: UpdateLocalProfilePayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ProfilePersistenceState> {
+  const nameCheck = validateDisplayName(payload.displayName);
+  if (!nameCheck.valid) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: nameCheck.error ?? 'Invalid display name.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    const existing = readPreviewStartupState();
+    if (!existing.profile) {
+      return {
+        mode: 'browser-preview',
+        loading: false,
+        saving: false,
+        startup: existing,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'No completed local profile exists to update.',
+        },
+      };
+    }
+    const nextState: StartupProfileState = {
+      ...existing,
+      status: 'returning_user',
+      profile: {
+        ...existing.profile,
+        displayName: nameCheck.normalized,
+        avatarId: payload.avatarId,
+        preferredLanguage: payload.preferredLanguage,
+        preferences: payload.preferences,
+        updatedAtEpochMs: Date.now(),
+      },
+    };
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: writePreviewStartupState(nextState),
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('update_local_profile', {
+      input: {
+        displayName: nameCheck.normalized,
+        avatarId: payload.avatarId,
+        preferredLanguage: payload.preferredLanguage,
+        preferences: payload.preferences,
+      },
+    });
+    const startup = validateStartupProfileState(raw);
+    if (!startup) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        saving: false,
+        startup: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected profile update payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function resetCorruptedProfile(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ProfilePersistenceState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      saving: false,
+      startup: resetPreviewProfileSession(),
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('reset_corrupted_profile');
+    const startup = validateStartupProfileState(raw);
+    if (!startup) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        saving: false,
+        startup: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected profile reset payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      saving: false,
+      startup: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function fetchSystemReadinessSnapshot(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<SystemReadinessState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('get_system_readiness_snapshot');
+    const snapshot = validateSystemReadinessSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected system readiness payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function checkPaperMcNetworkAvailability(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<NetworkAvailabilityState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      hasChecked: false,
+      report: null,
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('check_papermc_network_availability');
+    const report = validateNetworkAvailabilityReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        hasChecked: true,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected network availability payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      hasChecked: true,
+      report,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      hasChecked: true,
+      report: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function evaluatePrerequisites(
+  payload: EvaluatePrerequisitesPayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PrerequisitesState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    };
+  }
+
+  try {
+    const candidates = payload.installations.map((item) => ({
+      id: item.id,
+      executablePath: item.executablePath,
+      validationStatus: item.validationStatus,
+      rawVersion: item.rawVersion,
+      majorVersion: item.majorVersion,
+      vendor: item.vendor,
+    }));
+
+    const raw = await adapter.invokeCmd('evaluate_prerequisites', {
+      input: {
+        selectedPaperVersion: payload.selectedPaperVersion,
+        minimumJavaVersion: payload.minimumJavaVersion,
+        javaScanRun: payload.javaScanRun,
+        installations: candidates,
+        networkChecked: payload.networkChecked,
+        networkReachable: payload.networkReachable,
+      },
+    });
+
+    const report = validatePrerequisitesReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected prerequisites evaluation payload.',
+        },
+      };
+    }
+
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      report,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      report: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function fetchJavaInstallOptions(
+  targetMajorVersion: number,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<JavaInstallOptionsState> {
+  if (!APPROVED_JAVA_MAJORS.includes(targetMajorVersion as ApprovedJavaMajor)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      requestedMajor: targetMajorVersion,
+      report: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message:
+          'Unsupported Java version requested. Supported Adoptium targets are 8, 11, 17, 21, and 25.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      requestedMajor: targetMajorVersion,
+      report: {
+        checkedAtEpochMs: Date.now(),
+        hostOs: 'browser-preview',
+        hostArch: 'unavailable',
+        targetMajorVersion,
+        guidedSupported: false,
+        plan: null,
+        unavailableReason:
+          'Live Adoptium metadata lookup and guided Java installation run inside the Windows Tauri desktop runtime. Use official Adoptium downloads or open the Windows desktop app.',
+        manualInstructionsUrl: OFFICIAL_ADOPTIUM_URL,
+      },
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('get_java_install_options', {
+      input: { targetMajorVersion },
+    });
+    const report = validateJavaInstallOptionsReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        requestedMajor: targetMajorVersion,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected or unverified Java installation plan payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      requestedMajor: targetMajorVersion,
+      report,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      requestedMajor: targetMajorVersion,
+      report: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function startManagedJavaInstall(
+  planId: string,
+  userConfirmed: boolean,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<JavaInstallJobState> {
+  if (!userConfirmed) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message:
+          'Explicit user consent is required before starting a Java download or installation.',
+      },
+    };
+  }
+
+  const trimmedPlanId = planId.trim();
+  if (trimmedPlanId.length === 0) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Installation plan identifier is missing.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Guided Java download and extraction only executes inside the native Windows Tauri desktop app.',
+      },
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('start_managed_java_install', {
+      input: {
+        planId: trimmedPlanId,
+        userConfirmed: true,
+      },
+    });
+    const job = validateJavaInstallJobStatus(raw);
+    if (!job) {
+      return {
+        mode: 'tauri-desktop',
+        starting: false,
+        cancelling: false,
+        job: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected Java installation status payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      starting: false,
+      cancelling: false,
+      job,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function fetchJavaInstallProgress(
+  operationId: string | null = null,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<JavaInstallJobState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('get_java_install_progress', {
+      operationId,
+    });
+    if (raw === null || raw === undefined) {
+      return {
+        mode: 'tauri-desktop',
+        starting: false,
+        cancelling: false,
+        job: null,
+        error: null,
+      };
+    }
+    const job = validateJavaInstallJobStatus(raw);
+    if (!job) {
+      return {
+        mode: 'tauri-desktop',
+        starting: false,
+        cancelling: false,
+        job: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected installation progress payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      starting: false,
+      cancelling: false,
+      job,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function cancelManagedJavaInstall(
+  operationId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<JavaInstallJobState> {
+  const trimmed = operationId.trim();
+  if (trimmed.length === 0) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Operation ID is required to cancel a Java installation.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('cancel_managed_java_install', {
+      input: { operationId: trimmed },
+    });
+    const job = validateJavaInstallJobStatus(raw);
+    if (!job) {
+      return {
+        mode: 'tauri-desktop',
+        starting: false,
+        cancelling: false,
+        job: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected cancellation payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      starting: false,
+      cancelling: isActiveJavaInstallPhase(job.phase),
+      job,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      starting: false,
+      cancelling: false,
+      job: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function resetJavaInstallState(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<CommandError | null> {
+  if (!adapter.isTauri()) {
+    return null;
+  }
+  try {
+    await adapter.invokeCmd('reset_java_install_state');
+    return null;
+  } catch (err) {
+    return parseTauriCommandError(err);
+  }
+}
+
+const PREVIEW_INSTANCES_STORAGE_KEY = 'shadow_mc_host_preview_instances_v1';
+let previewFallbackMemoryReport: ServerInstancesListReport | null = null;
+let previewInstanceCounter = 0;
+
+function createInitialPreviewInstancesReport(): ServerInstancesListReport {
+  return {
+    instancesRoot:
+      'Browser Preview Session (no local Windows AppData folders created)',
+    instances: [],
+    corruptedEntries: [],
+  };
+}
+
+function readPreviewInstancesReport(): ServerInstancesListReport {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const raw = window.sessionStorage.getItem(PREVIEW_INSTANCES_STORAGE_KEY);
+      if (!raw) {
+        return createInitialPreviewInstancesReport();
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      const validated = validateServerInstancesListReport(parsed);
+      return validated ?? createInitialPreviewInstancesReport();
+    }
+  } catch {
+    // Ignore storage read errors in restricted contexts.
+  }
+  return previewFallbackMemoryReport ?? createInitialPreviewInstancesReport();
+}
+
+function writePreviewInstancesReport(
+  report: ServerInstancesListReport,
+): ServerInstancesListReport {
+  previewFallbackMemoryReport = report;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(
+        PREVIEW_INSTANCES_STORAGE_KEY,
+        JSON.stringify(report),
+      );
+    }
+  } catch {
+    // Ignore storage write errors in restricted contexts.
+  }
+  return report;
+}
+
+export function resetPreviewInstancesSession(): ServerInstancesListReport {
+  previewFallbackMemoryReport = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(PREVIEW_INSTANCES_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return createInitialPreviewInstancesReport();
+}
+
+export async function listServerInstances(
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ServerInstancesState> {
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      report: readPreviewInstancesReport(),
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('list_server_instances');
+    const report = validateServerInstancesListReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected server instances payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      report,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      report: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export interface InstanceMutationOutcome {
+  ok: boolean;
+  result: ServerInstanceMutationResult | null;
+  error: CommandError | null;
+}
+
+export async function createServerInstance(
+  payload: CreateServerInstancePayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceMutationOutcome> {
+  const nameCheck = validateInstanceName(payload.name);
+  if (!nameCheck.valid) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: nameCheck.error ?? 'Invalid server instance name.',
+      },
+    };
+  }
+  const versionCheck = validateMinecraftVersionInput(payload.minecraftVersion);
+  if (!versionCheck.valid) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: versionCheck.error ?? 'Invalid Minecraft version.',
+      },
+    };
+  }
+  const memCheck = validateMemoryAllocation(
+    payload.memoryMinMb,
+    payload.memoryMaxMb,
+  );
+  if (!memCheck.valid) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: memCheck.error ?? 'Invalid memory allocation.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    const current = readPreviewInstancesReport();
+    const dupCheck = validateInstanceName(nameCheck.normalized, current.instances);
+    if (!dupCheck.valid) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_INPUT',
+          message: dupCheck.error ?? 'Duplicate instance name.',
+        },
+      };
+    }
+    const now = Date.now();
+    let instanceId = '';
+    do {
+      previewInstanceCounter += 1;
+      const seq = previewInstanceCounter.toString(16).padStart(4, '0');
+      instanceId = `inst_preview_${now.toString(16)}_${seq}`;
+    } while (current.instances.some((inst) => inst.instanceId === instanceId));
+    const baseLabel = `Preview Session · ${instanceId}`;
+    const record: ServerInstanceRecord = {
+      schemaVersion: INSTANCE_SCHEMA_VERSION,
+      instanceId,
+      name: nameCheck.normalized,
+      minecraftVersion: versionCheck.normalized,
+      serverSoftware: payload.serverSoftware,
+      paperBuildId: payload.paperBuildId,
+      selectedJavaId: payload.selectedJavaId,
+      selectedJavaPath: payload.selectedJavaPath,
+      selectedJavaMajor: payload.selectedJavaMajor,
+      memoryMinMb: payload.memoryMinMb,
+      memoryMaxMb: payload.memoryMaxMb,
+      lifecycleState: 'instance_created',
+      instanceDirectory: baseLabel,
+      serverDirectory: `${baseLabel}\\server`,
+      logsDirectory: `${baseLabel}\\logs`,
+      backupsDirectory: `${baseLabel}\\backups`,
+      createdAtEpochMs: now,
+      updatedAtEpochMs: now,
+    };
+    const nextReport = writePreviewInstancesReport({
+      ...current,
+      instances: [record, ...current.instances],
+    });
+    return {
+      ok: true,
+      result: { instance: record, report: nextReport },
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('create_server_instance', {
+      input: {
+        name: nameCheck.normalized,
+        minecraftVersion: versionCheck.normalized,
+        serverSoftware: payload.serverSoftware,
+        paperBuildId: payload.paperBuildId,
+        selectedJavaId: payload.selectedJavaId,
+        selectedJavaPath: payload.selectedJavaPath,
+        selectedJavaMajor: payload.selectedJavaMajor,
+        memoryMinMb: payload.memoryMinMb,
+        memoryMaxMb: payload.memoryMaxMb,
+      },
+    });
+    const parsed = validateServerInstanceMutationResult(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected instance creation payload.',
+        },
+      };
+    }
+    return { ok: true, result: parsed, error: null };
+  } catch (err) {
+    return { ok: false, result: null, error: parseTauriCommandError(err) };
+  }
+}
+
+export async function updateServerInstance(
+  payload: UpdateServerInstancePayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceMutationOutcome> {
+  if (!isValidInstanceId(payload.instanceId)) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  const nameCheck = validateInstanceName(payload.name);
+  if (!nameCheck.valid) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: nameCheck.error ?? 'Invalid server instance name.',
+      },
+    };
+  }
+  const versionCheck = validateMinecraftVersionInput(payload.minecraftVersion);
+  if (!versionCheck.valid) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: versionCheck.error ?? 'Invalid Minecraft version.',
+      },
+    };
+  }
+  const memCheck = validateMemoryAllocation(
+    payload.memoryMinMb,
+    payload.memoryMaxMb,
+  );
+  if (!memCheck.valid) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: memCheck.error ?? 'Invalid memory allocation.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    const current = readPreviewInstancesReport();
+    const idx = current.instances.findIndex(
+      (i) => i.instanceId === payload.instanceId.trim(),
+    );
+    if (idx === -1) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'Requested preview instance was not found.',
+        },
+      };
+    }
+    const dupCheck = validateInstanceName(
+      nameCheck.normalized,
+      current.instances,
+      payload.instanceId.trim(),
+    );
+    if (!dupCheck.valid) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_INPUT',
+          message: dupCheck.error ?? 'Duplicate instance name.',
+        },
+      };
+    }
+    const updated: ServerInstanceRecord = {
+      ...current.instances[idx],
+      name: nameCheck.normalized,
+      minecraftVersion: versionCheck.normalized,
+      paperBuildId: payload.paperBuildId,
+      selectedJavaId: payload.selectedJavaId,
+      selectedJavaPath: payload.selectedJavaPath,
+      selectedJavaMajor: payload.selectedJavaMajor,
+      memoryMinMb: payload.memoryMinMb,
+      memoryMaxMb: payload.memoryMaxMb,
+      updatedAtEpochMs: Date.now(),
+    };
+    const nextList = [...current.instances];
+    nextList[idx] = updated;
+    const nextReport = writePreviewInstancesReport({
+      ...current,
+      instances: nextList,
+    });
+    return {
+      ok: true,
+      result: { instance: updated, report: nextReport },
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('update_server_instance', {
+      input: {
+        instanceId: payload.instanceId.trim(),
+        name: nameCheck.normalized,
+        minecraftVersion: versionCheck.normalized,
+        paperBuildId: payload.paperBuildId,
+        selectedJavaId: payload.selectedJavaId,
+        selectedJavaPath: payload.selectedJavaPath,
+        selectedJavaMajor: payload.selectedJavaMajor,
+        memoryMinMb: payload.memoryMinMb,
+        memoryMaxMb: payload.memoryMaxMb,
+      },
+    });
+    const parsed = validateServerInstanceMutationResult(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected instance update payload.',
+        },
+      };
+    }
+    return { ok: true, result: parsed, error: null };
+  } catch (err) {
+    return { ok: false, result: null, error: parseTauriCommandError(err) };
+  }
+}
+
+export interface InstanceDeleteOutcome {
+  ok: boolean;
+  result: DeleteServerInstanceResult | null;
+  error: CommandError | null;
+}
+
+export async function deleteServerInstance(
+  payload: DeleteServerInstancePayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceDeleteOutcome> {
+  if (!payload.confirmDelete) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Explicit deletion confirmation is required.',
+      },
+    };
+  }
+  if (!isValidInstanceId(payload.instanceId)) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  const confirmName = payload.confirmName.trim();
+  if (confirmName.length === 0) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Enter the exact instance name to confirm deletion.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    const current = readPreviewInstancesReport();
+    const target = current.instances.find(
+      (i) => i.instanceId === payload.instanceId.trim(),
+    );
+    if (!target) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'Requested preview instance was not found.',
+        },
+      };
+    }
+    if (confirmName !== target.name) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_INPUT',
+          message: `Confirmation name did not match "${target.name}".`,
+        },
+      };
+    }
+    const nextReport = writePreviewInstancesReport({
+      ...current,
+      instances: current.instances.filter(
+        (i) => i.instanceId !== target.instanceId,
+      ),
+    });
+    return {
+      ok: true,
+      result: {
+        deletedInstanceId: target.instanceId,
+        deletedName: target.name,
+        removedDirectory: target.instanceDirectory,
+        report: nextReport,
+      },
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('delete_server_instance', {
+      input: {
+        instanceId: payload.instanceId.trim(),
+        confirmDelete: true,
+        confirmName,
+      },
+    });
+    const parsed = validateDeleteServerInstanceResult(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected instance deletion payload.',
+        },
+      };
+    }
+    return { ok: true, result: parsed, error: null };
+  } catch (err) {
+    return { ok: false, result: null, error: parseTauriCommandError(err) };
+  }
+}
+
+export async function openInstanceFolder(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<{ ok: boolean; path: string | null; error: CommandError | null }> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      ok: false,
+      path: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      ok: false,
+      path: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Opening managed instance directories in Windows Explorer only works inside the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('open_instance_folder', {
+      input: { instanceId: instanceId.trim() },
+    });
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      return {
+        ok: false,
+        path: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Unexpected response when opening instance folder.',
+        },
+      };
+    }
+    return { ok: true, path: raw, error: null };
+  } catch (err) {
+    return { ok: false, path: null, error: parseTauriCommandError(err) };
+  }
+}
+
+export async function recoverInstanceMetadata(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceMutationOutcome> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      ok: false,
+      result: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Metadata rollback recovery only applies to managed local folders inside the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('recover_instance_metadata', {
+      input: { instanceId: instanceId.trim() },
+    });
+    const parsed = validateServerInstanceMutationResult(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected metadata recovery payload.',
+        },
+      };
+    }
+    return { ok: true, result: parsed, error: null };
+  } catch (err) {
+    return { ok: false, result: null, error: parseTauriCommandError(err) };
+  }
+}
+
+export interface InstanceLifecycleStateBundle {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  mutating: boolean;
+  snapshot: InstanceLifecycleSnapshot | null;
+  error: CommandError | null;
+}
+
+export interface PaperServerDownloadState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  cancelling: boolean;
+  progress: PaperDownloadProgress | null;
+  error: CommandError | null;
+}
+
+export interface InstanceConsoleState {
+  mode: 'tauri-desktop' | 'browser-preview';
+  loading: boolean;
+  report: ConsoleOutputReport | null;
+  error: CommandError | null;
+}
+
+export interface StartPaperDownloadPayload {
+  instanceId: string;
+  buildId: number | null;
+  confirmReplaceExistingJar: boolean;
+}
+
+function buildBrowserPreviewLifecycleSnapshot(
+  instanceId: string,
+): InstanceLifecycleSnapshot {
+  const report = readPreviewInstancesReport();
+  const inst = report.instances.find((item) => item.instanceId === instanceId);
+  return {
+    instanceId,
+    lifecycleState: inst?.lifecycleState ?? 'instance_created',
+    installedJarName: null,
+    installedPaperVersion: inst?.minecraftVersion ?? null,
+    installedPaperBuildId: inst?.paperBuildId ?? null,
+    installedJarSha256: null,
+    installedJarVerified: false,
+    jarVerificationNote: null,
+    eulaStatus: 'missing',
+    eulaUrl: MINECRAFT_EULA_URL,
+    eulaAcceptedAtEpochMs: null,
+    serverInitialized: false,
+    serverPropertiesExists: false,
+    javaPreflight: {
+      valid: false,
+      compatible: false,
+      requiredMinimumJava: null,
+      documentedRecommendedJava: null,
+      selectedJavaMajor: inst?.selectedJavaMajor ?? null,
+      selectedJavaPath: inst?.selectedJavaPath ?? null,
+      detectedActualMajor: null,
+      summary:
+        'Local Java execution and PaperMC server launch run only inside the Windows Tauri desktop app.',
+      guidance:
+        'Open the compiled Windows desktop build to download PaperMC, validate Java, accept the EULA, and start the server.',
+    },
+    processRunning: false,
+    processPid: null,
+    stopTimedOut: false,
+    canDownload: false,
+    canAcceptEula: false,
+    canInitialize: false,
+    canStart: false,
+    canStop: false,
+    canForceStop: false,
+    lastExitCode: null,
+    lastError: null,
+    blockingReason:
+      'Browser Preview cannot download server JAR files or launch local Java processes.',
+  };
+}
+
+export async function fetchInstanceLifecycleStatus(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceLifecycleStateBundle> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  const validId = instanceId.trim();
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: buildBrowserPreviewLifecycleSnapshot(validId),
+      error: null,
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('get_instance_lifecycle_status', {
+      input: { instanceId: validId },
+    });
+    const snapshot = validateInstanceLifecycleSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected instance lifecycle payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function startPaperMcServerDownload(
+  payload: StartPaperDownloadPayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PaperServerDownloadState> {
+  if (!isValidInstanceId(payload.instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Downloading and verifying PaperMC server JARs is only available inside the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('start_papermc_server_download', {
+      input: {
+        instanceId: payload.instanceId.trim(),
+        buildId: payload.buildId,
+        confirmReplaceExistingJar: payload.confirmReplaceExistingJar,
+      },
+    });
+    const progress = validatePaperDownloadProgress(raw);
+    if (!progress) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        cancelling: false,
+        progress: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an unexpected PaperMC download progress payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      cancelling: false,
+      progress,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function fetchPaperMcDownloadProgress(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PaperServerDownloadState> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: null,
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('get_papermc_download_progress', {
+      instanceId: instanceId.trim(),
+    });
+    if (raw === null) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        cancelling: false,
+        progress: null,
+        error: null,
+      };
+    }
+    const progress = validatePaperDownloadProgress(raw);
+    if (!progress) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        cancelling: false,
+        progress: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned malformed PaperMC download progress.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      cancelling: false,
+      progress,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function cancelPaperMcDownload(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<PaperServerDownloadState> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Cancelling PaperMC downloads only applies inside the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('cancel_papermc_download', {
+      input: { instanceId: instanceId.trim() },
+    });
+    if (raw === null) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        cancelling: false,
+        progress: null,
+        error: null,
+      };
+    }
+    const progress = validatePaperDownloadProgress(raw);
+    if (!progress) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        cancelling: false,
+        progress: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an invalid cancellation payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      cancelling:
+        progress.phase === 'downloading' ||
+        progress.phase === 'verifying' ||
+        progress.phase === 'installing',
+      progress,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      cancelling: false,
+      progress: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function acceptInstanceEula(
+  instanceId: string,
+  accepted: boolean,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceLifecycleStateBundle> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!accepted) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message:
+          'You must explicitly accept the Minecraft EULA before saving eula.txt.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Writing server/eula.txt is only supported inside the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('accept_instance_eula', {
+      input: { instanceId: instanceId.trim(), accepted: true },
+    });
+    const snapshot = validateInstanceLifecycleSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an invalid EULA status payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function initializeServerInstance(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceLifecycleStateBundle> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Server initialization is only supported inside the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('initialize_server_instance', {
+      input: { instanceId: instanceId.trim() },
+    });
+    const snapshot = validateInstanceLifecycleSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message:
+            'Desktop backend returned an invalid server initialization payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function startServerInstance(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceLifecycleStateBundle> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Starting a real Minecraft server process requires the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('start_server_instance', {
+      input: { instanceId: instanceId.trim() },
+    });
+    const snapshot = validateInstanceLifecycleSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an invalid server start payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function stopServerInstance(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceLifecycleStateBundle> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Stopping server processes requires the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('stop_server_instance', {
+      input: { instanceId: instanceId.trim() },
+    });
+    const snapshot = validateInstanceLifecycleSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an invalid server stop payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function forceStopServerInstance(
+  instanceId: string,
+  confirmForceStop: boolean,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceLifecycleStateBundle> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!confirmForceStop) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message:
+          'Explicit confirmation is required before force-stopping a server process.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Force-stopping server processes requires the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('force_stop_server_instance', {
+      input: { instanceId: instanceId.trim(), confirmForceStop: true },
+    });
+    const snapshot = validateInstanceLifecycleSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an invalid force-stop payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      mutating: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function fetchInstanceConsoleOutput(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<InstanceConsoleState> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      report: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  const validId = instanceId.trim();
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      report: {
+        instanceId: validId,
+        lifecycleState: 'instance_created',
+        processRunning: false,
+        processPid: null,
+        stopTimedOut: false,
+        lastExitCode: null,
+        lastError: null,
+        lines: [],
+      },
+      error: null,
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('get_instance_console_output', {
+      input: { instanceId: validId },
+    });
+    const report = validateConsoleOutputReport(raw);
+    if (!report) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        report: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an invalid console output payload.',
         },
       };
     }

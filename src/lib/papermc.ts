@@ -30,6 +30,7 @@ export interface PaperBuildSummary {
   fileName: string | null;
   fileSizeBytes: number | null;
   sha256: string | null;
+  downloadUrl?: string | null;
   commitCount: number;
   latestCommitSummary: string | null;
 }
@@ -223,6 +224,7 @@ export function validatePaperBuildSummary(
         !Number.isFinite(obj.fileSizeBytes) ||
         obj.fileSizeBytes < 0)) ||
     !isOptionalString(obj.sha256) ||
+    (obj.downloadUrl !== undefined && !isOptionalString(obj.downloadUrl)) ||
     !isNonNegativeInt(obj.commitCount) ||
     !isOptionalString(obj.latestCommitSummary)
   ) {
@@ -237,6 +239,7 @@ export function validatePaperBuildSummary(
     fileName: obj.fileName,
     fileSizeBytes: obj.fileSizeBytes,
     sha256: obj.sha256,
+    downloadUrl: obj.downloadUrl ?? null,
     commitCount: obj.commitCount,
     latestCommitSummary: obj.latestCommitSummary,
   };

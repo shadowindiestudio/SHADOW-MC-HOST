@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -39,6 +39,7 @@ interface PaperMcViewProps {
   compatibilityState: PaperCompatibilityState;
   javaScanState: JavaScanState;
   selectedVersion: string | null;
+  defaultIncludePrereleases?: boolean;
   onFetchVersions: (forceRefresh: boolean) => void;
   onSelectVersion: (version: string, forceRefresh?: boolean) => void;
   onScanJava: () => void;
@@ -52,14 +53,26 @@ export const PaperMcView: React.FC<PaperMcViewProps> = ({
   compatibilityState,
   javaScanState,
   selectedVersion,
+  defaultIncludePrereleases = false,
   onFetchVersions,
   onSelectVersion,
   onScanJava,
   onSelectSection,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [includePrereleases, setIncludePrereleases] = useState(false);
+  const [includePrereleases, setIncludePrereleases] = useState(
+    Boolean(defaultIncludePrereleases),
+  );
   const [showAllBuilds, setShowAllBuilds] = useState(false);
+  const prevDefaultRef = useRef(Boolean(defaultIncludePrereleases));
+
+  useEffect(() => {
+    const nextDefault = Boolean(defaultIncludePrereleases);
+    if (nextDefault !== prevDefaultRef.current) {
+      prevDefaultRef.current = nextDefault;
+      setIncludePrereleases(nextDefault);
+    }
+  }, [defaultIncludePrereleases]);
 
   const allVersions = catalogState.catalog?.versions ?? [];
   const filteredVersions = useMemo(

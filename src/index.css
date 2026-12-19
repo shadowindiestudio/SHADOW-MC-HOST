@@ -74,3 +74,13 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #3d4550;
 }
+
+[data-density="compact"] .desktop-panel-header {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+
+[data-density="compact"] main > div {
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}

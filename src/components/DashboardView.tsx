@@ -3,8 +3,11 @@ import {
   ArrowRight,
   Box,
   Coffee,
+  FolderGit2,
   Layers,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { summarizeJavaScan } from '../lib/javaRuntime';
 import {
@@ -13,18 +16,35 @@ import {
   getPlannedManagementSections,
 } from '../lib/navigation';
 import {
+  LocalProfile,
+  formatAvatarLabel,
+  formatLanguageLabel,
+} from '../lib/profile';
+import {
   JavaScanState,
+  NetworkAvailabilityState,
   PaperCatalogState,
   RuntimeBridgeState,
+  ServerInstancesState,
+  SystemReadinessState,
 } from '../lib/tauriBridge';
+import { ProfileAvatarIcon } from './ProfileAvatarIcon';
 
 interface DashboardViewProps {
   section: WorkspaceSection;
   bridgeState: RuntimeBridgeState;
   javaScanState: JavaScanState;
   paperCatalogState: PaperCatalogState;
+  instancesState: ServerInstancesState;
   selectedPaperVersion: string | null;
+  localProfile: LocalProfile | null;
+  startupStoragePath: string | null;
+  readinessState: SystemReadinessState;
+  networkState: NetworkAvailabilityState;
   onSelectSection: (id: WorkspaceSectionId) => void;
+  onOpenProfileEditor: () => void;
+  onOpenSystemReadiness: () => void;
+  onRevisitSetup: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -32,11 +52,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   bridgeState,
   javaScanState,
   paperCatalogState,
+  instancesState,
   selectedPaperVersion,
+  localProfile,
+  startupStoragePath,
+  readinessState,
+  networkState,
   onSelectSection,
+  onOpenProfileEditor,
+  onOpenSystemReadiness,
+  onRevisitSetup,
 }) => {
   const plannedModules = getPlannedManagementSections();
   const javaSummary = summarizeJavaScan(javaScanState.report);
+  const instancesCount = instancesState.report?.instances.length ?? 0;
+  const instancesStatusText = instancesState.loading
+    ? 'Loading...'
+    : instancesState.error
+      ? `Error (${instancesState.error.code})`
+      : `${instancesCount} configured instance${instancesCount === 1 ? '' : 's'}`;
 
   const javaStatusText =
     javaScanState.mode === 'browser-preview'
@@ -147,6 +181,118 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
+      {/* Local Application Profile & System Readiness Panel */}
+      <section
+        aria-labelledby="local-profile-heading"
+        className="desktop-panel rounded-[4px] overflow-hidden"
+      >
+        <div className="desktop-panel-header px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <h2
+            id="local-profile-heading"
+            className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[#E6E8EB]"
+          >
+            Local Application Profile &amp; Readiness
+          </h2>
+          <span className="text-[11px] text-[#707984]">
+            Stored locally on this PC · No login or cloud sync
+          </span>
+        </div>
+
+        <div className="p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-[3px] border border-[#30363D] bg-[#171A1E] flex items-center justify-center shrink-0">
+              <ProfileAvatarIcon
+                avatarId={localProfile?.avatarId ?? 'cube'}
+                className="w-4 h-4 text-[#E6E8EB]"
+              />
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="text-[14px] font-semibold text-[#E6E8EB]">
+                  {localProfile?.displayName ?? 'Local Profile Unavailable'}
+                </span>
+                {localProfile && (
+                  <span className="text-[11px] text-[#9AA3AD]">
+                    {formatAvatarLabel(localProfile.avatarId)} ·{' '}
+                    {formatLanguageLabel(localProfile.preferredLanguage)}
+                  </span>
+                )}
+              </div>
+
+              {localProfile && (
+                <p className="text-[11px] text-[#9AA3AD]">
+                  PaperMC pre-releases:{' '}
+                  <span className="font-mono-tabular text-[#E6E8EB]">
+                    {localProfile.preferences.showPrereleasePapermc
+                      ? 'Shown'
+                      : 'Hidden'}
+                  </span>{' '}
+                  · Spacing:{' '}
+                  <span className="font-mono-tabular text-[#E6E8EB]">
+                    {localProfile.preferences.compactWorkspaceDensity
+                      ? 'Compact'
+                      : 'Standard'}
+                  </span>{' '}
+                  · Storage:{' '}
+                  <span className="font-mono-tabular text-[#E6E8EB]">
+                    {readinessState.mode === 'tauri-desktop' &&
+                    readinessState.snapshot?.storageStatus === 'ready'
+                      ? 'Ready'
+                      : bridgeState.mode === 'browser-preview'
+                        ? 'Session preview'
+                        : 'Pending'}
+                  </span>{' '}
+                  · Network:{' '}
+                  <span className="font-mono-tabular text-[#E6E8EB]">
+                    {networkState.hasChecked && networkState.report
+                      ? networkState.report.status === 'ready'
+                        ? 'Reachable'
+                        : 'Check failed'
+                      : 'Not checked'}
+                  </span>
+                </p>
+              )}
+
+              {startupStoragePath && (
+                <p className="text-[11px] font-mono-tabular text-[#707984] break-words">
+                  Profile file: {startupStoragePath}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {localProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfileEditor}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#9AA3AD]" />
+                <span>Edit Profile</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenSystemReadiness}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#9AA3AD]" />
+              <span>System Readiness</span>
+            </button>
+            <button
+              type="button"
+              onClick={onRevisitSetup}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#171A1E] hover:bg-[#22272D] text-[#9AA3AD] hover:text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Revisit Setup</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Active Modules + Runtime Bridge Diagnostics */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         {/* Active Workbench Modules */}
@@ -162,7 +308,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Available Setup Tools
             </h2>
             <span className="text-[11px] font-mono-tabular text-[#707984]">
-              Stages 02–03
+              Stages 02–07
             </span>
           </div>
 
@@ -240,9 +386,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectSection('papermc')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-[12px] font-semibold bg-[#E6E8EB] hover:bg-white text-[#101214] border border-[#E6E8EB] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
                 >
                   <span>Open PaperMC Versions</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#9AA3AD]" />
+                </button>
+              </div>
+            </div>
+
+            {/* Server Instances */}
+            <div className="p-3.5 flex flex-col justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FolderGit2 className="w-4 h-4 text-[#9AA3AD] shrink-0" />
+                    <h3 className="text-[13px] font-semibold text-[#E6E8EB]">
+                      Server Instances
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-mono-tabular text-[#707984]">
+                    Stage 07
+                  </span>
+                </div>
+                <p className="text-[12px] text-[#9AA3AD] leading-relaxed">
+                  Create local PaperMC instances, install verified server JARs,
+                  accept the Minecraft EULA, and control live server processes.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-[#707984]">
+                  Status:{' '}
+                  <span className="font-mono-tabular text-[#9AA3AD]">
+                    {instancesStatusText}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectSection('instances')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-[12px] font-semibold bg-[#E6E8EB] hover:bg-white text-[#101214] border border-[#E6E8EB] transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+                >
+                  <span>Open Server Instances</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -327,9 +511,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="py-1.5 flex items-start justify-between gap-4">
                       <dt className="text-[#707984] shrink-0">IPC Commands</dt>
                       <dd className="font-mono-tabular text-[11px] text-[#9AA3AD] text-right">
-                        get_app_foundation_info · scan_java_installations ·
-                        get_papermc_versions · get_papermc_version_details ·
-                        assess_papermc_java_compatibility
+                        get_app_foundation_info · load_onboarding_profile_state ·
+                        scan_java_installations · get_papermc_versions ·
+                        start_managed_java_install · list_server_instances ·
+                        create_server_instance
                       </dd>
                     </div>
                     <div className="py-1.5 flex items-center justify-between gap-4">

@@ -1,11 +1,15 @@
 import React from 'react';
 import { Menu, RefreshCw } from 'lucide-react';
 import { WorkspaceSection } from '../lib/navigation';
+import { LocalProfile } from '../lib/profile';
 import { RuntimeBridgeState } from '../lib/tauriBridge';
+import { ProfileAvatarIcon } from './ProfileAvatarIcon';
 
 interface DesktopHeaderProps {
   activeSection: WorkspaceSection;
   bridgeState: RuntimeBridgeState;
+  localProfile?: LocalProfile | null;
+  onOpenProfileEditor?: () => void;
   onRefreshBridge: () => void;
   onOpenMobileMenu: () => void;
 }
@@ -13,6 +17,8 @@ interface DesktopHeaderProps {
 export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
   activeSection,
   bridgeState,
+  localProfile = null,
+  onOpenProfileEditor,
   onRefreshBridge,
   onOpenMobileMenu,
 }) => {
@@ -48,10 +54,27 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         <span className="hidden lg:inline text-[12px] text-[#9AA3AD] whitespace-nowrap">
           {runtimeSummary}
         </span>
+
+        {localProfile && onOpenProfileEditor && (
+          <button
+            type="button"
+            onClick={onOpenProfileEditor}
+            aria-label={`Edit local profile ${localProfile.displayName}`}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-[12px] font-medium bg-[#1C2025] hover:bg-[#22272D] text-[#E6E8EB] border border-[#30363D] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+          >
+            <ProfileAvatarIcon
+              avatarId={localProfile.avatarId}
+              className="w-3.5 h-3.5 text-[#9AA3AD] shrink-0"
+            />
+            <span className="max-w-[92px] sm:max-w-[140px] truncate">
+              {localProfile.displayName}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -64,7 +87,8 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
               bridgeState.loading ? 'animate-spin' : ''
             }`}
           />
-          <span>Check Bridge</span>
+          <span className="hidden sm:inline">Check Bridge</span>
+          <span className="sm:hidden">Bridge</span>
         </button>
       </div>
     </header>

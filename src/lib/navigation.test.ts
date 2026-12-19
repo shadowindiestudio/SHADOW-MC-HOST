@@ -24,12 +24,12 @@ test('workspace defines all 9 navigation sections including Java Runtime and Pap
   ]);
 });
 
-test('dashboard, java, and papermc are implemented while 6 future modules stay planned', () => {
+test('dashboard, java, papermc, and instances are implemented while 5 future modules stay planned', () => {
   const implemented = WORKSPACE_SECTIONS.filter((s) => s.implemented).map(
     (s) => s.id,
   );
-  assert.deepEqual(implemented, ['dashboard', 'java', 'papermc']);
-  assert.equal(getPlannedManagementSections().length, 6);
+  assert.deepEqual(implemented, ['dashboard', 'java', 'papermc', 'instances']);
+  assert.equal(getPlannedManagementSections().length, 5);
 });
 
 test('getSectionById returns exact match or defaults to dashboard', () => {
