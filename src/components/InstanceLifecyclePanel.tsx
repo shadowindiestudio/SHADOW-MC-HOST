@@ -19,8 +19,11 @@ import {
   InstanceLifecycleSnapshot,
   MINECRAFT_EULA_URL,
   ServerInstanceRecord,
+  ServerReadinessState,
   formatLifecycleStateGuidance,
   formatLifecycleStateLabel,
+  formatReadinessStateGuidance,
+  formatReadinessStateLabel,
   isActivePaperDownloadPhase,
   isActiveServerLifecycleState,
 } from '../lib/instances';
@@ -194,6 +197,21 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
       : null;
 
   const stopTimedOut = snapshot?.stopTimedOut ?? false;
+  const readinessState: ServerReadinessState =
+    snapshot?.readinessState ??
+    (effectiveState === 'running'
+      ? 'ready'
+      : effectiveState === 'starting'
+        ? 'starting'
+        : effectiveState === 'failed'
+          ? 'failed'
+          : 'not_running');
+  const readinessTimedOut =
+    (snapshot?.readinessTimedOut ?? false) ||
+    readinessState === 'unknown_timed_out';
+  const unexpectedExit = snapshot?.unexpectedExit ?? false;
+  const restartRequired = snapshot?.restartRequired ?? false;
+  const effectiveLaunchArgs = snapshot?.effectiveLaunchArgs ?? [];
 
   return (
     <div className="space-y-4">
@@ -203,11 +221,12 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
         className="rounded-[3px] border border-[#30363D] bg-[#121518] p-3.5 space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#9AA3AD]">
-              Server Lifecycle State
+              Process State
             </span>
             <span
+              data-testid="process-state-badge"
               className={`px-2 py-0.5 rounded-[3px] border text-[11px] font-medium ${
                 effectiveState === 'running' || effectiveState === 'ready_to_start'
                   ? 'border-[#2C4A34] bg-[#121915] text-[#3FB950]'
@@ -221,6 +240,25 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
             >
               {formatLifecycleStateLabel(effectiveState)}
               {snapshot?.processPid ? ` · PID ${snapshot.processPid}` : ''}
+            </span>
+
+            <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#9AA3AD] ml-1">
+              Readiness
+            </span>
+            <span
+              data-testid="readiness-state-badge"
+              className={`px-2 py-0.5 rounded-[3px] border text-[11px] font-medium ${
+                readinessState === 'ready'
+                  ? 'border-[#2C4A34] bg-[#121915] text-[#3FB950]'
+                  : readinessState === 'failed'
+                    ? 'border-[#5A2D2D] bg-[#1A1314] text-[#F85149]'
+                    : readinessState === 'starting' ||
+                        readinessState === 'unknown_timed_out'
+                      ? 'border-[#4D3B1D] bg-[#191612] text-[#D29922]'
+                      : 'border-[#30363D] bg-[#171A1E] text-[#9AA3AD]'
+              }`}
+            >
+              {formatReadinessStateLabel(readinessState)}
             </span>
           </div>
 
@@ -259,9 +297,39 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
           })}
         </div>
 
-        <p className="text-[11px] text-[#9AA3AD] leading-relaxed">
-          {formatLifecycleStateGuidance(effectiveState)}
-        </p>
+        {!(activeProcess && readinessTimedOut) && (
+          <p className="text-[11px] text-[#9AA3AD] leading-relaxed">
+            {formatLifecycleStateGuidance(effectiveState)}
+          </p>
+        )}
+
+        {activeProcess && readinessTimedOut && (
+          <div
+            role="alert"
+            className="rounded-[3px] border border-[#4D3B1D] bg-[#191612] px-3 py-2 text-[11px] text-[#D29922] space-y-1"
+          >
+            <p className="font-semibold">Startup Readiness Unknown (Timed Out)</p>
+            <p className="text-[#E6E8EB]">
+              {formatReadinessStateGuidance(
+                'unknown_timed_out',
+                snapshot?.readinessTimeoutSecs,
+              )}
+            </p>
+          </div>
+        )}
+
+        {activeProcess && restartRequired && (
+          <div
+            role="status"
+            className="rounded-[3px] border border-[#4D3B1D] bg-[#191612] px-3 py-2 text-[11px] text-[#D29922] space-y-0.5"
+          >
+            <p className="font-semibold">Restart Required</p>
+            <p className="text-[#E6E8EB]">
+              {snapshot?.restartRequiredReason ??
+                'Startup settings changed since this server was launched. Stop and start the server to apply them.'}
+            </p>
+          </div>
+        )}
 
         {lifecycleState.error && (
           <div
@@ -272,7 +340,26 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
           </div>
         )}
 
-        {snapshot?.lastError && !activeProcess && (
+        {!activeProcess && unexpectedExit && (
+          <div
+            role="alert"
+            className="rounded-[3px] border border-[#5A2D2D] bg-[#1A1314] px-3 py-2 text-[11px] text-[#F85149] space-y-0.5"
+          >
+            <p className="font-semibold">
+              Server Exited Unexpectedly
+              {snapshot?.lastExitCode !== null &&
+              snapshot?.lastExitCode !== undefined
+                ? ` (Exit Code ${snapshot.lastExitCode})`
+                : ''}
+            </p>
+            <p className="text-[#E6E8EB]">
+              {snapshot?.lastError ??
+                'The server stopped without a Stop Server request from this app. Your world and configuration files are safe. Review the console output before starting again.'}
+            </p>
+          </div>
+        )}
+
+        {snapshot?.lastError && !activeProcess && !unexpectedExit && (
           <div
             role="alert"
             className="rounded-[3px] border border-[#5A2D2D] bg-[#1A1314] px-3 py-2 text-[11px] text-[#F85149]"
@@ -661,6 +748,17 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
             <span className="text-[#E6E8EB] font-medium">Startup gate: </span>
             {snapshot.blockingReason}
           </p>
+        )}
+
+        {activeProcess && effectiveLaunchArgs.length > 0 && (
+          <div className="rounded-[3px] border border-[#262B31] bg-[#0C0E10] px-2.5 py-2 space-y-0.5">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.04em] text-[#707984]">
+              Active Launched JVM Arguments (Read-Only)
+            </span>
+            <p className="font-mono-tabular text-[10px] text-[#9AA3AD] break-all">
+              {effectiveLaunchArgs.join(' ')}
+            </p>
+          </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">

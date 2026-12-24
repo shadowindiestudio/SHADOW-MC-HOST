@@ -340,3 +340,174 @@ test('Stage 07 validators verify download progress, lifecycle snapshot, and cons
     null,
   );
 });
+
+test('validateServerInstanceRecord defaults missing startup fields and rejects invalid combinations', () => {
+  const legacy = {
+    schemaVersion: 1,
+    instanceId: 'inst_195a_001_0002',
+    name: 'Legacy Realm',
+    minecraftVersion: '1.21.4',
+    serverSoftware: 'papermc',
+    paperBuildId: 120,
+    selectedJavaId: null,
+    selectedJavaPath: null,
+    selectedJavaMajor: null,
+    memoryMinMb: 1024,
+    memoryMaxMb: 2048,
+    lifecycleState: 'instance_created',
+    instanceDirectory: 'C:\\AppData\\instances\\inst_195a_001_0002',
+    serverDirectory: 'C:\\AppData\\instances\\inst_195a_001_0002\\server',
+    logsDirectory: 'C:\\AppData\\instances\\inst_195a_001_0002\\logs',
+    backupsDirectory: 'C:\\AppData\\instances\\inst_195a_001_0002\\backups',
+    createdAtEpochMs: 1734000000000,
+    updatedAtEpochMs: 1734000000000,
+  };
+  const parsedLegacy = validateServerInstanceRecord(legacy);
+  assert.ok(parsedLegacy);
+  assert.equal(parsedLegacy.startupPreset, 'conservative');
+  assert.deepEqual(parsedLegacy.jvmArgs, []);
+
+  assert.equal(
+    validateServerInstanceRecord({ ...legacy, startupPreset: 'bogus' }),
+    null,
+  );
+  assert.equal(
+    validateServerInstanceRecord({
+      ...legacy,
+      startupPreset: 'balanced',
+      jvmArgs: ['-XX:+UseZGC'],
+    }),
+    null,
+  );
+  assert.ok(
+    validateServerInstanceRecord({
+      ...legacy,
+      startupPreset: 'custom',
+      jvmArgs: ['-XX:+UseG1GC'],
+    }),
+  );
+});
+
+test('Stage 10 lifecycle and console validators handle readiness, timeout, unexpected exit, restart required, and reject malformed values', () => {
+  const baseSnap = {
+    instanceId: 'inst_195a_001_0003',
+    lifecycleState: 'starting',
+    installedJarName: 'paper-1.21.11-102.jar',
+    installedPaperVersion: '1.21.11',
+    installedPaperBuildId: 102,
+    installedJarSha256: 'b'.repeat(64),
+    installedJarVerified: true,
+    jarVerificationNote: 'SHA-256 verified.',
+    eulaStatus: 'accepted',
+    eulaUrl: MINECRAFT_EULA_URL,
+    eulaAcceptedAtEpochMs: 1734000000000,
+    serverInitialized: true,
+    serverPropertiesExists: true,
+    javaPreflight: {
+      valid: true,
+      compatible: true,
+      requiredMinimumJava: 21,
+      documentedRecommendedJava: 21,
+      selectedJavaMajor: 21,
+      selectedJavaPath: 'C:\\Java\\21\\bin\\java.exe',
+      detectedActualMajor: 21,
+      summary: 'Java 21 verified.',
+      guidance: null,
+    },
+    processRunning: true,
+    processPid: 8888,
+    stopTimedOut: false,
+    canDownload: false,
+    canAcceptEula: false,
+    canInitialize: false,
+    canStart: false,
+    canStop: true,
+    canForceStop: true,
+    lastExitCode: null,
+    lastError: null,
+    blockingReason: null,
+  };
+
+  // Legacy snapshot omitting Stage 10 optional fields gets safe defaults
+  const legacyParsed = validateInstanceLifecycleSnapshot(baseSnap);
+  assert.ok(legacyParsed);
+  assert.equal(legacyParsed.readinessState, 'starting');
+  assert.equal(legacyParsed.readinessTimedOut, false);
+  assert.equal(legacyParsed.readinessTimeoutSecs, 120);
+  assert.equal(legacyParsed.unexpectedExit, false);
+  assert.equal(legacyParsed.restartRequired, false);
+  assert.equal(legacyParsed.restartRequiredReason, null);
+  assert.deepEqual(legacyParsed.effectiveLaunchArgs, []);
+
+  // Full Stage 10 snapshot with readiness timeout + restart required + launch args
+  const fullParsed = validateInstanceLifecycleSnapshot({
+    ...baseSnap,
+    readinessState: 'unknown_timed_out',
+    readinessTimedOut: true,
+    readinessTimeoutSecs: 120,
+    startupElapsedMs: 125400,
+    unexpectedExit: false,
+    restartRequired: true,
+    restartRequiredReason:
+      'Startup settings changed since launch (minimum RAM (1024 MB -> 1536 MB)). Restart the server to apply them.',
+    effectiveLaunchArgs: ['-Xms1024M', '-Xmx2048M', '-jar', 'paper-1.21.11-102.jar', 'nogui'],
+  });
+  assert.ok(fullParsed);
+  assert.equal(fullParsed.readinessState, 'unknown_timed_out');
+  assert.equal(fullParsed.readinessTimedOut, true);
+  assert.equal(fullParsed.startupElapsedMs, 125400);
+  assert.equal(fullParsed.restartRequired, true);
+  assert.equal(fullParsed.effectiveLaunchArgs?.length, 5);
+
+  // Reject malformed Stage 10 fields
+  assert.equal(
+    validateInstanceLifecycleSnapshot({ ...baseSnap, readinessState: 'bogus_state' }),
+    null,
+  );
+  assert.equal(
+    validateInstanceLifecycleSnapshot({ ...baseSnap, readinessTimedOut: 'yes' }),
+    null,
+  );
+  assert.equal(
+    validateInstanceLifecycleSnapshot({ ...baseSnap, startupElapsedMs: -1 }),
+    null,
+  );
+  assert.equal(
+    validateInstanceLifecycleSnapshot({ ...baseSnap, effectiveLaunchArgs: [123] }),
+    null,
+  );
+
+  // Console report Stage 10 fields + rejection
+  const consoleWithUnexpected = validateConsoleOutputReport({
+    instanceId: 'inst_195a_001_0003',
+    lifecycleState: 'failed',
+    processRunning: false,
+    processPid: null,
+    stopTimedOut: false,
+    readinessState: 'failed',
+    readinessTimedOut: false,
+    unexpectedExit: true,
+    lastExitCode: 0,
+    lastError: 'Exited with code 0 before confirming readiness.',
+    lines: [],
+  });
+  assert.ok(consoleWithUnexpected);
+  assert.equal(consoleWithUnexpected.readinessState, 'failed');
+  assert.equal(consoleWithUnexpected.unexpectedExit, true);
+
+  assert.equal(
+    validateConsoleOutputReport({
+      instanceId: 'inst_195a_001_0003',
+      lifecycleState: 'running',
+      processRunning: true,
+      processPid: 100,
+      stopTimedOut: false,
+      readinessState: 'invalid',
+      lastExitCode: null,
+      lastError: null,
+      lines: [],
+    }),
+    null,
+  );
+});
+

@@ -9,6 +9,7 @@ import {
   HardDrive,
   RefreshCw,
   Server,
+  Settings2,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -37,12 +38,27 @@ import {
   PaperCompatibilityState,
   PaperServerDownloadState,
   PaperVersionDetailsState,
+  ServerConfigLoadState,
+  ServerConfigRestoreState,
+  ServerConfigSaveState,
   ServerInstancesState,
   StartPaperDownloadPayload,
+  StartupConfigLoadState,
+  StartupConfigSaveState,
   UpdateServerInstancePayload,
 } from '../lib/tauriBridge';
+import {
+  PropertyUpdateItem,
+  RestoreServerPropertiesResult,
+  SaveServerPropertiesResult,
+} from '../lib/serverConfig';
+import {
+  SaveInstanceStartupConfigPayload,
+  SaveInstanceStartupConfigResult,
+} from '../lib/startupConfig';
 import { InstanceLifecyclePanel } from './InstanceLifecyclePanel';
 import { InstanceWizardModal } from './InstanceWizardModal';
+import { ServerConfigPanel } from './ServerConfigPanel';
 
 interface InstancesViewProps {
   section: WorkspaceSection;
@@ -70,6 +86,36 @@ interface InstancesViewProps {
     confirmForceStop: boolean,
   ) => Promise<void>;
   onRefreshConsole?: (instanceId: string) => void;
+  configState?: ServerConfigLoadState;
+  configSaving?: boolean;
+  configRestoring?: boolean;
+  configLastSaveResult?: SaveServerPropertiesResult | null;
+  configLastRestoreResult?: RestoreServerPropertiesResult | null;
+  configActionError?: string | null;
+  onReloadConfig?: (instanceId: string) => void | Promise<void>;
+  onSaveConfig?: (payload: {
+    instanceId: string;
+    updates: PropertyUpdateItem[];
+    expectedFileSha256: string | null;
+    userConfirmed: boolean;
+  }) => Promise<ServerConfigSaveState | void>;
+  onRestoreConfigBackup?: (payload: {
+    instanceId: string;
+    backupId: string;
+    expectedFileSha256: string | null;
+    userConfirmed: boolean;
+  }) => Promise<ServerConfigRestoreState | void>;
+  onClearConfigFeedback?: () => void;
+  onConfigDirtyChange?: (dirty: boolean) => void;
+  startupConfigState?: StartupConfigLoadState;
+  startupConfigSaving?: boolean;
+  startupConfigLastSaveResult?: SaveInstanceStartupConfigResult | null;
+  startupConfigActionError?: string | null;
+  onReloadStartupConfig?: (instanceId: string) => void | Promise<void>;
+  onSaveStartupConfig?: (
+    payload: SaveInstanceStartupConfigPayload,
+  ) => Promise<StartupConfigSaveState | void>;
+  onClearStartupConfigFeedback?: () => void;
   onRefreshInstances: () => void;
   onCreateInstance: (payload: CreateServerInstancePayload) => Promise<boolean>;
   onUpdateInstance: (payload: UpdateServerInstancePayload) => Promise<boolean>;
@@ -109,6 +155,24 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   onStopServer,
   onForceStopServer,
   onRefreshConsole,
+  configState,
+  configSaving = false,
+  configRestoring = false,
+  configLastSaveResult = null,
+  configLastRestoreResult = null,
+  configActionError = null,
+  onReloadConfig,
+  onSaveConfig,
+  onRestoreConfigBackup,
+  onClearConfigFeedback,
+  onConfigDirtyChange,
+  startupConfigState,
+  startupConfigSaving = false,
+  startupConfigLastSaveResult = null,
+  startupConfigActionError = null,
+  onReloadStartupConfig,
+  onSaveStartupConfig,
+  onClearStartupConfigFeedback,
   onRefreshInstances,
   onCreateInstance,
   onUpdateInstance,
@@ -135,6 +199,12 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   const [deleteTarget, setDeleteTarget] =
     useState<ServerInstanceRecord | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [detailTab, setDetailTab] = useState<'lifecycle' | 'config'>('lifecycle');
+  const [configDirty, setConfigDirty] = useState(false);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<{
+    label: string;
+    run: () => void;
+  } | null>(null);
 
   const [editName, setEditName] = useState('');
   const [editVersion, setEditVersion] = useState('');
@@ -162,6 +232,37 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   useEffect(() => {
     onSelectInstanceForLifecycle?.(selectedInstance?.instanceId ?? null);
   }, [onSelectInstanceForLifecycle, selectedInstance?.instanceId]);
+
+  useEffect(() => {
+    if (detailTab === 'config' && selectedInstance && !editMode) {
+      void onReloadConfig?.(selectedInstance.instanceId);
+      void onReloadStartupConfig?.(selectedInstance.instanceId);
+    }
+  }, [
+    detailTab,
+    selectedInstance?.instanceId,
+    editMode,
+    onReloadConfig,
+    onReloadStartupConfig,
+  ]);
+
+  useEffect(() => {
+    onConfigDirtyChange?.(detailTab === 'config' && configDirty);
+  }, [detailTab, configDirty, onConfigDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onConfigDirtyChange?.(false);
+    };
+  }, [onConfigDirtyChange]);
+
+  const guardConfigNavigation = (label: string, action: () => void) => {
+    if (detailTab === 'config' && configDirty && !editMode) {
+      setPendingLeaveAction({ label, run: action });
+      return;
+    }
+    action();
+  };
 
   const resolvedLifecycleState: InstanceLifecycleStateBundle = lifecycleState ?? {
     mode: instancesState.mode,
@@ -575,9 +676,15 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                     key={inst.instanceId}
                     type="button"
                     onClick={() => {
-                      setSelectedId(inst.instanceId);
-                      setEditMode(false);
-                      onClearFolderMessage();
+                      if (inst.instanceId === selectedInstance?.instanceId) {
+                        return;
+                      }
+                      guardConfigNavigation(`switch to "${inst.name}"`, () => {
+                        setSelectedId(inst.instanceId);
+                        setEditMode(false);
+                        setConfigDirty(false);
+                        onClearFolderMessage();
+                      });
                     }}
                     aria-current={isSelected ? 'true' : undefined}
                     className={`w-full px-3.5 py-3 text-left transition-colors flex flex-col gap-1.5 ${
@@ -640,7 +747,12 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                   {!editMode && (
                     <button
                       type="button"
-                      onClick={() => beginEdit(selectedInstance)}
+                      onClick={() =>
+                        guardConfigNavigation('edit instance settings', () => {
+                          setConfigDirty(false);
+                          beginEdit(selectedInstance);
+                        })
+                      }
                       disabled={selectedServerActive}
                       title={
                         selectedServerActive
@@ -665,9 +777,11 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                       if (selectedServerActive) {
                         return;
                       }
-                      setDeleteConfirmText('');
-                      onClearInstancesError?.();
-                      setDeleteTarget(selectedInstance);
+                      guardConfigNavigation('delete this instance', () => {
+                        setDeleteConfirmText('');
+                        onClearInstancesError?.();
+                        setDeleteTarget(selectedInstance);
+                      });
                     }}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[3px] text-[11px] font-medium bg-[#1A1314] hover:bg-[#2A1B1D] text-[#F85149] border border-[#5A2D2D] disabled:opacity-40"
                   >
@@ -841,14 +955,97 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                     </div>
                   </form>
                 ) : (
-                  <>
-                    <InstanceLifecyclePanel
-                      mode={instancesState.mode}
-                      instance={selectedInstance}
-                      lifecycleState={resolvedLifecycleState}
-                      downloadState={resolvedDownloadState}
-                      consoleState={resolvedConsoleState}
-                      paperDetailsState={paperDetailsState}
+                  <div className="space-y-4">
+                    <div
+                      role="tablist"
+                      aria-label="Instance workspace views"
+                      className="flex flex-wrap items-center gap-1 border-b border-[#262B31] pb-2"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailTab === 'lifecycle'}
+                        onClick={() => {
+                          if (detailTab === 'lifecycle') {
+                            return;
+                          }
+                          guardConfigNavigation('switch to Lifecycle & Console', () => {
+                            setConfigDirty(false);
+                            setDetailTab('lifecycle');
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[11px] font-semibold border transition-colors ${
+                          detailTab === 'lifecycle'
+                            ? 'bg-[#22272D] border-[#10B981]/50 text-[#E6E8EB]'
+                            : 'bg-transparent border-transparent text-[#9AA3AD] hover:text-[#E6E8EB] hover:bg-[#171A1E]'
+                        }`}
+                      >
+                        <Server className="w-3.5 h-3.5 shrink-0" />
+                        <span>Lifecycle &amp; Console</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailTab === 'config'}
+                        onClick={() => setDetailTab('config')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[11px] font-semibold border transition-colors ${
+                          detailTab === 'config'
+                            ? 'bg-[#22272D] border-[#10B981]/50 text-[#E6E8EB]'
+                            : 'bg-transparent border-transparent text-[#9AA3AD] hover:text-[#E6E8EB] hover:bg-[#171A1E]'
+                        }`}
+                      >
+                        <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Server Configuration</span>
+                      </button>
+                    </div>
+
+                    {detailTab === 'config' ? (
+                      <ServerConfigPanel
+                        mode={instancesState.mode}
+                        instanceId={selectedInstance.instanceId}
+                        instanceName={selectedInstance.name}
+                        serverRunning={Boolean(
+                          resolvedLifecycleState.snapshot?.processRunning,
+                        )}
+                        configState={
+                          configState ?? {
+                            mode: instancesState.mode,
+                            loading: false,
+                            snapshot: null,
+                            error: null,
+                          }
+                        }
+                        saving={configSaving}
+                        restoring={configRestoring}
+                        lastSaveResult={configLastSaveResult}
+                        lastRestoreResult={configLastRestoreResult}
+                        actionError={configActionError}
+                        onReloadConfig={(id) => onReloadConfig?.(id)}
+                        onSaveConfig={async (payload) => {
+                          return onSaveConfig?.(payload);
+                        }}
+                        onRestoreBackup={async (payload) => {
+                          return onRestoreConfigBackup?.(payload);
+                        }}
+                        onClearActionFeedback={onClearConfigFeedback}
+                        onDirtyChange={setConfigDirty}
+                        startupState={startupConfigState}
+                        startupSaving={startupConfigSaving}
+                        startupLastSaveResult={startupConfigLastSaveResult}
+                        startupActionError={startupConfigActionError}
+                        onReloadStartupConfig={onReloadStartupConfig}
+                        onSaveStartupConfig={onSaveStartupConfig}
+                        onClearStartupFeedback={onClearStartupConfigFeedback}
+                      />
+                    ) : (
+                      <>
+                        <InstanceLifecyclePanel
+                          mode={instancesState.mode}
+                          instance={selectedInstance}
+                          lifecycleState={resolvedLifecycleState}
+                          downloadState={resolvedDownloadState}
+                          consoleState={resolvedConsoleState}
+                          paperDetailsState={paperDetailsState}
                       onRefreshLifecycle={(id) => onRefreshLifecycle?.(id)}
                       onFetchVersionBuilds={(ver) =>
                         onFetchVersionBuilds?.(ver)
@@ -943,7 +1140,9 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                         </p>
                       </div>
                     </div>
-                  </>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             </section>
@@ -1057,6 +1256,54 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingLeaveAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-config-leave-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div className="w-full max-w-md rounded-[4px] border border-[#30363D] bg-[#171A1E] shadow-2xl overflow-hidden text-[12px]">
+            <div className="px-4 py-3 border-b border-[#262B31] bg-[#121518] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0" />
+              <h3
+                id="unsaved-config-leave-title"
+                className="text-[13px] font-semibold text-[#E6E8EB]"
+              >
+                Unsaved Configuration Changes
+              </h3>
+            </div>
+            <div className="p-4 space-y-4">
+              <p className="text-[#9AA3AD] leading-relaxed">
+                You have unsaved edits to server configuration or startup settings.
+                If you {pendingLeaveAction.label}, those changes will be discarded.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#262B31]">
+                <button
+                  type="button"
+                  onClick={() => setPendingLeaveAction(null)}
+                  className="px-3 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D]"
+                >
+                  Keep Editing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = pendingLeaveAction;
+                    setPendingLeaveAction(null);
+                    setConfigDirty(false);
+                    next.run();
+                  }}
+                  className="px-3.5 py-1.5 rounded-[3px] text-[12px] font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-[#101214]"
+                >
+                  Discard &amp; Continue
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

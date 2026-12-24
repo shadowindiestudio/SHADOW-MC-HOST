@@ -3,6 +3,7 @@ use crate::java_installer::{
     is_symlink_or_reparse_point, validate_directory_chain_no_symlinks, verify_subtree_has_no_symlinks,
 };
 use crate::papermc::validate_minecraft_version;
+use crate::startup_config::{validate_startup_config, StartupPreset};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -70,6 +71,10 @@ pub struct ServerInstanceRecord {
     pub selected_java_major: Option<u32>,
     pub memory_min_mb: u32,
     pub memory_max_mb: u32,
+    #[serde(default)]
+    pub startup_preset: StartupPreset,
+    #[serde(default)]
+    pub jvm_args: Vec<String>,
     pub lifecycle_state: InstanceLifecycleState,
     pub instance_directory: String,
     pub server_directory: String,
@@ -506,6 +511,8 @@ fn validate_record_integrity(
     validate_minecraft_version(&record.minecraft_version).map_err(|e| e.to_string())?;
     validate_memory_bounds(record.memory_min_mb, record.memory_max_mb)
         .map_err(|e| e.to_string())?;
+    validate_startup_config(record.startup_preset, &record.jvm_args)
+        .map_err(|e| e.to_string())?;
     validate_paper_build_id(record.paper_build_id).map_err(|e| e.to_string())?;
     validate_optional_java_selection(
         record.selected_java_id.as_deref(),
@@ -896,6 +903,8 @@ pub fn create_server_instance_in_dir(
         selected_java_major,
         memory_min_mb,
         memory_max_mb,
+        startup_preset: StartupPreset::Conservative,
+        jvm_args: Vec::new(),
         // Stage 06 strictly initializes metadata/folders only; Stage 07+ handles JAR download/init/launch.
         lifecycle_state: InstanceLifecycleState::InstanceCreated,
         instance_directory: instance_dir.to_string_lossy().to_string(),
@@ -968,6 +977,8 @@ pub fn update_server_instance_in_dir(
         selected_java_major,
         memory_min_mb,
         memory_max_mb,
+        startup_preset: current.startup_preset,
+        jvm_args: current.jvm_args,
         lifecycle_state: current.lifecycle_state,
         instance_directory: instance_dir.to_string_lossy().to_string(),
         server_directory: instance_dir.join("server").to_string_lossy().to_string(),

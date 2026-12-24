@@ -122,9 +122,14 @@ impl Default for PaperCacheState {
             .user_agent(APP_USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(HTTP_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(build_papermc_api_redirect_policy())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .or_else(|_| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+            })
+            .expect("Failed to initialize HTTP client for PaperMC API");
 
         Self {
             inner: Mutex::new(PaperCacheInner::default()),
@@ -242,42 +247,74 @@ fn current_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+pub const APPROVED_PAPERMC_API_HOSTS: &[&str] = &["fill.papermc.io"];
 pub const APPROVED_PAPERMC_DOWNLOAD_HOSTS: &[&str] =
     &["fill.papermc.io", "fill-data.papermc.io"];
+const MAX_PAPERMC_API_REDIRECTS: usize = 3;
 
-pub(crate) fn validate_parsed_papermc_url(url: &reqwest::Url) -> AppResult<()> {
+fn validate_parsed_url_with_allowlist(
+    url: &reqwest::Url,
+    allowed_hosts: &[&str],
+    context_label: &str,
+) -> AppResult<()> {
     if url.scheme() != "https" {
-        return Err(AppError::InvalidInput(
-            "Refused non-HTTPS PaperMC download URL.".to_string(),
-        ));
+        return Err(AppError::InvalidInput(format!(
+            "Refused non-HTTPS PaperMC {context_label} URL."
+        )));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(AppError::InvalidInput(
-            "Refused PaperMC download URL with embedded credentials.".to_string(),
-        ));
+        return Err(AppError::InvalidInput(format!(
+            "Refused PaperMC {context_label} URL with embedded credentials."
+        )));
     }
     if let Some(port) = url.port() {
         if port != 443 {
-            return Err(AppError::InvalidInput(
-                "Refused PaperMC download URL with non-standard HTTPS port.".to_string(),
-            ));
+            return Err(AppError::InvalidInput(format!(
+                "Refused PaperMC {context_label} URL with non-standard HTTPS port."
+            )));
         }
     }
     let Some(host) = url.host_str() else {
-        return Err(AppError::InvalidInput(
-            "PaperMC download URL is missing a hostname.".to_string(),
-        ));
+        return Err(AppError::InvalidInput(format!(
+            "PaperMC {context_label} URL is missing a hostname."
+        )));
     };
     let host_lower = host.to_ascii_lowercase();
-    if !APPROVED_PAPERMC_DOWNLOAD_HOSTS
-        .iter()
-        .any(|allowed| *allowed == host_lower)
-    {
+    if !allowed_hosts.iter().any(|allowed| *allowed == host_lower) {
         return Err(AppError::InvalidInput(format!(
-            "Refused unapproved PaperMC download host '{host_lower}'."
+            "Refused unapproved PaperMC {context_label} host '{host_lower}'."
         )));
     }
     Ok(())
+}
+
+pub(crate) fn validate_parsed_papermc_api_url(url: &reqwest::Url) -> AppResult<()> {
+    validate_parsed_url_with_allowlist(url, APPROVED_PAPERMC_API_HOSTS, "API")
+}
+
+pub(crate) fn validate_parsed_papermc_url(url: &reqwest::Url) -> AppResult<()> {
+    validate_parsed_url_with_allowlist(url, APPROVED_PAPERMC_DOWNLOAD_HOSTS, "download")
+}
+
+fn validate_papermc_api_redirect_target(
+    previous_count: usize,
+    target: &reqwest::Url,
+) -> Result<(), String> {
+    if previous_count >= MAX_PAPERMC_API_REDIRECTS {
+        return Err("Too many redirects while querying PaperMC API.".to_string());
+    }
+    validate_parsed_papermc_api_url(target).map_err(|err| err.to_string())
+}
+
+pub(crate) fn build_papermc_api_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if let Err(reason) =
+            validate_papermc_api_redirect_target(attempt.previous().len(), attempt.url())
+        {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    })
 }
 
 pub fn validate_papermc_download_url(raw: &str) -> AppResult<String> {
@@ -1045,5 +1082,34 @@ mod tests {
         assert_eq!(report.minimum_java_version, Some(25));
         assert_eq!(report.latest_stable_build_id, Some(277));
         assert_eq!(report.builds.len(), 1);
+    }
+
+    #[test]
+    fn papermc_api_redirect_validation_enforces_strict_allowlist_and_hop_limit() {
+        let ok_url = reqwest::Url::parse("https://fill.papermc.io/v3/projects/paper").unwrap();
+        assert!(validate_papermc_api_redirect_target(0, &ok_url).is_ok());
+        assert!(validate_papermc_api_redirect_target(2, &ok_url).is_ok());
+        assert!(validate_papermc_api_redirect_target(3, &ok_url).is_err());
+
+        // Download CDN host is allowed for JAR downloads but refused for metadata API redirects.
+        let cdn_url =
+            reqwest::Url::parse("https://fill-data.papermc.io/v1/objects/abc/paper.jar").unwrap();
+        assert!(validate_parsed_papermc_url(&cdn_url).is_ok());
+        assert!(validate_papermc_api_redirect_target(0, &cdn_url).is_err());
+
+        let rejected = [
+            "http://fill.papermc.io/v3/projects/paper",
+            "https://user:pass@fill.papermc.io/v3/projects/paper",
+            "https://fill.papermc.io:8443/v3/projects/paper",
+            "https://evil.example/v3/projects/paper",
+            "https://fill.papermc.io.evil.example/v3/projects/paper",
+        ];
+        for raw in rejected {
+            let parsed = reqwest::Url::parse(raw).unwrap();
+            assert!(
+                validate_papermc_api_redirect_target(0, &parsed).is_err(),
+                "expected API redirect target to be rejected: {raw}"
+            );
+        }
     }
 }

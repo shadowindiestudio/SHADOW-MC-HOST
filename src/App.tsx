@@ -19,6 +19,15 @@ import {
   isActiveServerLifecycleState,
 } from './lib/instances';
 import {
+  PropertyUpdateItem,
+  RestoreServerPropertiesResult,
+  SaveServerPropertiesResult,
+} from './lib/serverConfig';
+import {
+  SaveInstanceStartupConfigPayload,
+  SaveInstanceStartupConfigResult,
+} from './lib/startupConfig';
+import {
   CreateServerInstancePayload,
   DeleteServerInstancePayload,
   InstanceConsoleState,
@@ -34,8 +43,10 @@ import {
   PrerequisitesState,
   ProfilePersistenceState,
   RuntimeBridgeState,
+  ServerConfigLoadState,
   ServerInstancesState,
   StartPaperDownloadPayload,
+  StartupConfigLoadState,
   SystemReadinessState,
   UpdateServerInstancePayload,
   acceptInstanceEula,
@@ -57,15 +68,20 @@ import {
   fetchRuntimeBridgeState,
   fetchSystemReadinessSnapshot,
   forceStopServerInstance,
+  getInstanceStartupConfig,
   initializeServerInstance,
   isTauriRuntime,
   listServerInstances,
   loadOnboardingProfileState,
+  loadServerPropertiesConfig,
   openInstanceFolder,
   recoverInstanceMetadata,
   resetCorruptedProfile,
   resetJavaInstallState,
+  restoreServerPropertiesBackup,
+  saveInstanceStartupConfig,
   saveOnboardingDraft,
+  saveServerPropertiesConfig,
   scanJavaInstallations,
   startManagedJavaInstall,
   startPaperMcServerDownload,
@@ -265,6 +281,43 @@ export default function App() {
       report: null,
       error: null,
     }));
+
+  const serverConfigSeqRef = useRef(0);
+  const [serverConfigState, setServerConfigState] =
+    useState<ServerConfigLoadState>(() => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+  const [serverConfigSaving, setServerConfigSaving] = useState(false);
+  const [serverConfigRestoring, setServerConfigRestoring] = useState(false);
+  const [serverConfigLastSave, setServerConfigLastSave] =
+    useState<SaveServerPropertiesResult | null>(null);
+  const [serverConfigLastRestore, setServerConfigLastRestore] =
+    useState<RestoreServerPropertiesResult | null>(null);
+  const [serverConfigActionError, setServerConfigActionError] = useState<
+    string | null
+  >(null);
+  const [serverConfigDirty, setServerConfigDirty] = useState(false);
+
+  const startupConfigSeqRef = useRef(0);
+  const [startupConfigState, setStartupConfigState] =
+    useState<StartupConfigLoadState>(() => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+  const [startupConfigSaving, setStartupConfigSaving] = useState(false);
+  const [startupConfigLastSave, setStartupConfigLastSave] =
+    useState<SaveInstanceStartupConfigResult | null>(null);
+  const [startupConfigActionError, setStartupConfigActionError] = useState<
+    string | null
+  >(null);
+
+  const [pendingSectionSwitch, setPendingSectionSwitch] =
+    useState<WorkspaceSectionId | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -505,6 +558,141 @@ export default function App() {
     [syncInstanceLifecycleInState],
   );
 
+  const handleReloadServerConfig = useCallback(async (instanceId: string) => {
+    const seq = ++serverConfigSeqRef.current;
+    setServerConfigState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await loadServerPropertiesConfig(instanceId);
+    if (!mountedRef.current || seq !== serverConfigSeqRef.current) {
+      return;
+    }
+    setServerConfigState(next);
+  }, []);
+
+  const handleSaveServerConfig = useCallback(
+    async (payload: {
+      instanceId: string;
+      updates: PropertyUpdateItem[];
+      expectedFileSha256: string | null;
+      userConfirmed: boolean;
+    }) => {
+      const seq = ++serverConfigSeqRef.current;
+      setServerConfigSaving(true);
+      setServerConfigActionError(null);
+      setServerConfigLastSave(null);
+      setServerConfigLastRestore(null);
+      const outcome = await saveServerPropertiesConfig(payload);
+      if (!mountedRef.current || seq !== serverConfigSeqRef.current) {
+        return outcome;
+      }
+      setServerConfigSaving(false);
+      if (outcome.error || !outcome.result) {
+        setServerConfigActionError(
+          outcome.error?.message ?? 'Could not save server.properties.',
+        );
+        return outcome;
+      }
+      setServerConfigLastSave(outcome.result);
+      setServerConfigState({
+        mode: outcome.mode,
+        loading: false,
+        snapshot: outcome.result.snapshot,
+        error: null,
+      });
+      return outcome;
+    },
+    [],
+  );
+
+  const handleRestoreServerConfigBackup = useCallback(
+    async (payload: {
+      instanceId: string;
+      backupId: string;
+      expectedFileSha256: string | null;
+      userConfirmed: boolean;
+    }) => {
+      const seq = ++serverConfigSeqRef.current;
+      setServerConfigRestoring(true);
+      setServerConfigActionError(null);
+      setServerConfigLastSave(null);
+      setServerConfigLastRestore(null);
+      const outcome = await restoreServerPropertiesBackup(payload);
+      if (!mountedRef.current || seq !== serverConfigSeqRef.current) {
+        return outcome;
+      }
+      setServerConfigRestoring(false);
+      if (outcome.error || !outcome.result) {
+        setServerConfigActionError(
+          outcome.error?.message ?? 'Could not restore configuration backup.',
+        );
+        return outcome;
+      }
+      setServerConfigLastRestore(outcome.result);
+      setServerConfigState({
+        mode: outcome.mode,
+        loading: false,
+        snapshot: outcome.result.snapshot,
+        error: null,
+      });
+      return outcome;
+    },
+    [],
+  );
+
+  const handleReloadStartupConfig = useCallback(async (instanceId: string) => {
+    const seq = ++startupConfigSeqRef.current;
+    setStartupConfigState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await getInstanceStartupConfig(instanceId);
+    if (!mountedRef.current || seq !== startupConfigSeqRef.current) {
+      return;
+    }
+    setStartupConfigState(next);
+  }, []);
+
+  const handleSaveStartupConfig = useCallback(
+    async (payload: SaveInstanceStartupConfigPayload) => {
+      const seq = ++startupConfigSeqRef.current;
+      setStartupConfigSaving(true);
+      setStartupConfigActionError(null);
+      setStartupConfigLastSave(null);
+      const outcome = await saveInstanceStartupConfig(payload);
+      if (!mountedRef.current || seq !== startupConfigSeqRef.current) {
+        return outcome;
+      }
+      setStartupConfigSaving(false);
+      if (outcome.error || !outcome.result) {
+        setStartupConfigActionError(
+          outcome.error?.message ?? 'Could not save startup settings.',
+        );
+        return outcome;
+      }
+      setStartupConfigLastSave(outcome.result);
+      setStartupConfigState({
+        mode: outcome.mode,
+        loading: false,
+        snapshot: outcome.result.snapshot,
+        error: null,
+      });
+      setInstancesState((prev) => ({
+        ...prev,
+        mode: outcome.mode,
+        report: outcome.result!.report,
+      }));
+      if (selectedLifecycleInstanceId === payload.instanceId) {
+        void refreshInstanceLifecycle(payload.instanceId);
+      }
+      return outcome;
+    },
+    [refreshInstanceLifecycle, selectedLifecycleInstanceId],
+  );
+
   const handleSelectInstanceForLifecycle = useCallback(
     (instanceId: string | null) => {
       setSelectedLifecycleInstanceId((prev) =>
@@ -512,6 +700,47 @@ export default function App() {
       );
     },
     [],
+  );
+
+  useEffect(() => {
+    serverConfigSeqRef.current += 1;
+    startupConfigSeqRef.current += 1;
+    setServerConfigSaving(false);
+    setServerConfigRestoring(false);
+    setServerConfigLastSave(null);
+    setServerConfigLastRestore(null);
+    setServerConfigActionError(null);
+    setServerConfigDirty(false);
+    setServerConfigState((cfgPrev) => ({
+      ...cfgPrev,
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+    setStartupConfigSaving(false);
+    setStartupConfigLastSave(null);
+    setStartupConfigActionError(null);
+    setStartupConfigState((stPrev) => ({
+      ...stPrev,
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+  }, [selectedLifecycleInstanceId]);
+
+  const handleSelectSection = useCallback(
+    (nextSectionId: WorkspaceSectionId) => {
+      if (
+        activeSectionId === 'instances' &&
+        nextSectionId !== 'instances' &&
+        serverConfigDirty
+      ) {
+        setPendingSectionSwitch(nextSectionId);
+        return;
+      }
+      setActiveSectionId(nextSectionId);
+    },
+    [activeSectionId, serverConfigDirty],
   );
 
   const handleStartPaperDownload = useCallback(
@@ -1282,11 +1511,18 @@ export default function App() {
     const targetId = selectedLifecycleInstanceId;
     let pollInFlight = false;
 
+    const pollIntervalMs =
+      effectiveSelectedLifecycle === 'running' ? 2000 : 1000;
+
     const timer = window.setInterval(() => {
       if (pollInFlight) {
         return;
       }
       pollInFlight = true;
+      // Capture current request sequence counters without incrementing so an active
+      // Start/Stop/ForceStop mutation is never cancelled by a background poll.
+      const lifeSeqAtPoll = lifecycleSeqRef.current;
+      const conSeqAtPoll = consoleSeqRef.current;
       void Promise.all([
         fetchInstanceLifecycleStatus(targetId),
         fetchInstanceConsoleOutput(targetId),
@@ -1295,38 +1531,53 @@ export default function App() {
           if (!mountedRef.current || effectCancelled) {
             return;
           }
-          setInstanceLifecycleState((prev) => {
-            if (lifeRes.error && !lifeRes.snapshot) {
-              return prev;
+          const lifeCurrent = lifeSeqAtPoll === lifecycleSeqRef.current;
+          const conCurrent = conSeqAtPoll === consoleSeqRef.current;
+
+          if (
+            lifeCurrent &&
+            (!lifeRes.snapshot || lifeRes.snapshot.instanceId === targetId)
+          ) {
+            setInstanceLifecycleState((prev) => {
+              if (lifeRes.error && !lifeRes.snapshot) {
+                return prev;
+              }
+              return {
+                ...lifeRes,
+                mutating: prev.mutating,
+              };
+            });
+            if (lifeRes.snapshot) {
+              syncInstanceLifecycleInState(
+                lifeRes.snapshot.instanceId,
+                lifeRes.snapshot.lifecycleState,
+              );
+              if (!lifeRes.snapshot.processRunning) {
+                void refreshInstances();
+              }
             }
-            return {
-              ...lifeRes,
-              mutating: prev.mutating,
-            };
-          });
-          setInstanceConsoleState((prev) =>
-            consoleRes.error && !consoleRes.report ? prev : consoleRes,
-          );
-          if (lifeRes.snapshot) {
-            syncInstanceLifecycleInState(
-              lifeRes.snapshot.instanceId,
-              lifeRes.snapshot.lifecycleState,
+          }
+
+          if (
+            conCurrent &&
+            (!consoleRes.report || consoleRes.report.instanceId === targetId)
+          ) {
+            setInstanceConsoleState((prev) =>
+              consoleRes.error && !consoleRes.report ? prev : consoleRes,
             );
-            if (!lifeRes.snapshot.processRunning) {
-              void refreshInstances();
-            }
           }
         })
         .finally(() => {
           pollInFlight = false;
         });
-    }, 500);
+    }, pollIntervalMs);
 
     return () => {
       effectCancelled = true;
       window.clearInterval(timer);
     };
   }, [
+    effectiveSelectedLifecycle,
     refreshInstances,
     selectedLifecycleInstanceId,
     selectedProcessActive,
@@ -1479,7 +1730,7 @@ export default function App() {
     >
       <DesktopSidebar
         activeSectionId={activeSectionId}
-        onSelectSection={setActiveSectionId}
+        onSelectSection={handleSelectSection}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
         mobileOpen={mobileMenuOpen}
@@ -1575,6 +1826,31 @@ export default function App() {
               onStopServer={handleStopServer}
               onForceStopServer={handleForceStopServer}
               onRefreshConsole={(id) => void refreshInstanceConsole(id)}
+              configState={serverConfigState}
+              configSaving={serverConfigSaving}
+              configRestoring={serverConfigRestoring}
+              configLastSaveResult={serverConfigLastSave}
+              configLastRestoreResult={serverConfigLastRestore}
+              configActionError={serverConfigActionError}
+              onReloadConfig={handleReloadServerConfig}
+              onSaveConfig={handleSaveServerConfig}
+              onRestoreConfigBackup={handleRestoreServerConfigBackup}
+              onClearConfigFeedback={() => {
+                setServerConfigActionError(null);
+                setServerConfigLastSave(null);
+                setServerConfigLastRestore(null);
+              }}
+              onConfigDirtyChange={setServerConfigDirty}
+              startupConfigState={startupConfigState}
+              startupConfigSaving={startupConfigSaving}
+              startupConfigLastSaveResult={startupConfigLastSave}
+              startupConfigActionError={startupConfigActionError}
+              onReloadStartupConfig={handleReloadStartupConfig}
+              onSaveStartupConfig={handleSaveStartupConfig}
+              onClearStartupConfigFeedback={() => {
+                setStartupConfigActionError(null);
+                setStartupConfigLastSave(null);
+              }}
               onRefreshInstances={refreshInstances}
               onCreateInstance={handleCreateInstance}
               onUpdateInstance={handleUpdateInstance}
@@ -1590,7 +1866,7 @@ export default function App() {
               onSelectPaperVersion={selectPaperVersion}
               onScanJava={runJavaScan}
               onOpenJavaInstaller={() => setJavaInstallerModalOpen(true)}
-              onSelectSection={setActiveSectionId}
+              onSelectSection={handleSelectSection}
             />
           ) : (
             <PlannedModuleView
@@ -1632,6 +1908,53 @@ export default function App() {
           onOpenJavaInstaller={() => setJavaInstallerModalOpen(true)}
           onClose={() => setReadinessDialogOpen(false)}
         />
+      )}
+
+      {pendingSectionSwitch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="app-unsaved-config-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div className="w-full max-w-md rounded-[4px] border border-[#30363D] bg-[#171A1E] shadow-2xl overflow-hidden text-[12px]">
+            <div className="px-4 py-3 border-b border-[#262B31] bg-[#121518]">
+              <h3
+                id="app-unsaved-config-title"
+                className="text-[13px] font-semibold text-[#E6E8EB]"
+              >
+                Unsaved Configuration Changes
+              </h3>
+            </div>
+            <div className="p-4 space-y-4">
+              <p className="text-[#9AA3AD] leading-relaxed">
+                You have unsaved edits in server configuration or startup settings.
+                Leaving Server Instances will discard those edits.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#262B31]">
+                <button
+                  type="button"
+                  onClick={() => setPendingSectionSwitch(null)}
+                  className="px-3 py-1.5 rounded-[3px] text-[12px] font-medium bg-[#22272D] hover:bg-[#2B313A] text-[#E6E8EB] border border-[#30363D]"
+                >
+                  Keep Editing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = pendingSectionSwitch;
+                    setPendingSectionSwitch(null);
+                    setServerConfigDirty(false);
+                    setActiveSectionId(target);
+                  }}
+                  className="px-3.5 py-1.5 rounded-[3px] text-[12px] font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-[#101214]"
+                >
+                  Discard &amp; Leave
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {renderJavaInstallModal()}

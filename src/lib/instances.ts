@@ -55,6 +55,8 @@ export interface ServerInstanceRecord {
   selectedJavaMajor: number | null;
   memoryMinMb: number;
   memoryMaxMb: number;
+  startupPreset?: 'conservative' | 'balanced' | 'custom';
+  jvmArgs?: string[];
   lifecycleState: InstanceLifecycleState;
   instanceDirectory: string;
   serverDirectory: string;
@@ -490,6 +492,31 @@ export function validateServerInstanceRecord(
     return null;
   }
 
+  const startupPreset =
+    obj.startupPreset === undefined
+      ? 'conservative'
+      : obj.startupPreset === 'conservative' ||
+          obj.startupPreset === 'balanced' ||
+          obj.startupPreset === 'custom'
+        ? obj.startupPreset
+        : null;
+  if (startupPreset === null) {
+    return null;
+  }
+  let jvmArgs: string[] = [];
+  if (obj.jvmArgs !== undefined) {
+    if (
+      !Array.isArray(obj.jvmArgs) ||
+      !obj.jvmArgs.every((a) => typeof a === 'string')
+    ) {
+      return null;
+    }
+    jvmArgs = [...obj.jvmArgs];
+  }
+  if (startupPreset !== 'custom' && jvmArgs.length > 0) {
+    return null;
+  }
+
   return {
     schemaVersion: INSTANCE_SCHEMA_VERSION,
     instanceId: obj.instanceId.trim(),
@@ -502,6 +529,8 @@ export function validateServerInstanceRecord(
     selectedJavaMajor: normalizedJavaMajor,
     memoryMinMb: obj.memoryMinMb,
     memoryMaxMb: obj.memoryMaxMb,
+    startupPreset,
+    jvmArgs,
     lifecycleState: obj.lifecycleState as InstanceLifecycleState,
     instanceDirectory: obj.instanceDirectory,
     serverDirectory: obj.serverDirectory,
@@ -680,6 +709,56 @@ const SERVER_DOWNLOAD_PHASES: readonly ServerDownloadPhase[] = [
   'cancelled',
 ];
 
+export type ServerReadinessState =
+  | 'not_running'
+  | 'starting'
+  | 'ready'
+  | 'unknown_timed_out'
+  | 'failed';
+
+export const SERVER_READINESS_STATES: readonly ServerReadinessState[] = [
+  'not_running',
+  'starting',
+  'ready',
+  'unknown_timed_out',
+  'failed',
+];
+
+export function formatReadinessStateLabel(state: ServerReadinessState): string {
+  switch (state) {
+    case 'not_running':
+      return 'Not Running';
+    case 'starting':
+      return 'Starting Up';
+    case 'ready':
+      return 'Ready';
+    case 'unknown_timed_out':
+      return 'Unknown (Timed Out)';
+    case 'failed':
+      return 'Failed';
+  }
+}
+
+export function formatReadinessStateGuidance(
+  state: ServerReadinessState,
+  timeoutSecs?: number,
+): string {
+  switch (state) {
+    case 'not_running':
+      return 'No server process is currently active.';
+    case 'starting':
+      return 'Waiting for PaperMC to finish loading and log its startup completion line.';
+    case 'ready':
+      return 'PaperMC logged its startup completion line and is ready for players.';
+    case 'unknown_timed_out':
+      return `Startup readiness could not be confirmed${
+        timeoutSecs ? ` within ${timeoutSecs}s` : ''
+      }. The Java server process is still alive and was not stopped automatically. Check console output or stop it manually if needed.`;
+    case 'failed':
+      return 'The server failed to launch or exited before confirming readiness.';
+  }
+}
+
 export type EulaStatusKind = 'missing' | 'accepted' | 'declined' | 'malformed';
 
 const EULA_STATUS_KINDS: readonly EulaStatusKind[] = [
@@ -749,6 +828,14 @@ export interface InstanceLifecycleSnapshot {
   processRunning: boolean;
   processPid: number | null;
   stopTimedOut: boolean;
+  readinessState?: ServerReadinessState;
+  readinessTimedOut?: boolean;
+  readinessTimeoutSecs?: number;
+  startupElapsedMs?: number | null;
+  unexpectedExit?: boolean;
+  restartRequired?: boolean;
+  restartRequiredReason?: string | null;
+  effectiveLaunchArgs?: string[];
   canDownload: boolean;
   canAcceptEula: boolean;
   canInitialize: boolean;
@@ -766,6 +853,9 @@ export interface ConsoleOutputReport {
   processRunning: boolean;
   processPid: number | null;
   stopTimedOut: boolean;
+  readinessState?: ServerReadinessState;
+  readinessTimedOut?: boolean;
+  unexpectedExit?: boolean;
   lastExitCode: number | null;
   lastError: string | null;
   lines: ConsoleLogLine[];
@@ -895,6 +985,44 @@ export function validateInstanceLifecycleSnapshot(
     return null;
   }
 
+  if (
+    obj.readinessState !== undefined &&
+    !SERVER_READINESS_STATES.includes(
+      obj.readinessState as ServerReadinessState,
+    )
+  ) {
+    return null;
+  }
+  if (
+    (obj.readinessTimedOut !== undefined &&
+      typeof obj.readinessTimedOut !== 'boolean') ||
+    (obj.readinessTimeoutSecs !== undefined &&
+      !isNonNegativeInt(obj.readinessTimeoutSecs)) ||
+    (obj.startupElapsedMs !== undefined &&
+      obj.startupElapsedMs !== null &&
+      !isNonNegativeInt(obj.startupElapsedMs)) ||
+    (obj.unexpectedExit !== undefined &&
+      typeof obj.unexpectedExit !== 'boolean') ||
+    (obj.restartRequired !== undefined &&
+      typeof obj.restartRequired !== 'boolean') ||
+    (obj.restartRequiredReason !== undefined &&
+      !isOptionalNullableString(obj.restartRequiredReason)) ||
+    (obj.effectiveLaunchArgs !== undefined &&
+      (!Array.isArray(obj.effectiveLaunchArgs) ||
+        !obj.effectiveLaunchArgs.every((arg) => typeof arg === 'string')))
+  ) {
+    return null;
+  }
+
+  const defaultReadiness: ServerReadinessState =
+    obj.lifecycleState === 'running'
+      ? 'ready'
+      : obj.lifecycleState === 'starting'
+        ? 'starting'
+        : obj.lifecycleState === 'failed'
+          ? 'failed'
+          : 'not_running';
+
   return {
     instanceId: obj.instanceId.trim(),
     lifecycleState: obj.lifecycleState as InstanceLifecycleState,
@@ -913,6 +1041,16 @@ export function validateInstanceLifecycleSnapshot(
     processRunning: obj.processRunning,
     processPid: obj.processPid,
     stopTimedOut: obj.stopTimedOut,
+    readinessState: (obj.readinessState as ServerReadinessState | undefined) ?? defaultReadiness,
+    readinessTimedOut: (obj.readinessTimedOut as boolean | undefined) ?? false,
+    readinessTimeoutSecs: (obj.readinessTimeoutSecs as number | undefined) ?? 120,
+    startupElapsedMs: (obj.startupElapsedMs as number | null | undefined) ?? null,
+    unexpectedExit: (obj.unexpectedExit as boolean | undefined) ?? false,
+    restartRequired: (obj.restartRequired as boolean | undefined) ?? false,
+    restartRequiredReason:
+      (obj.restartRequiredReason as string | null | undefined) ?? null,
+    effectiveLaunchArgs:
+      (obj.effectiveLaunchArgs as string[] | undefined) ?? [],
     canDownload: obj.canDownload,
     canAcceptEula: obj.canAcceptEula,
     canInitialize: obj.canInitialize,
@@ -971,12 +1109,39 @@ export function validateConsoleOutputReport(
     });
   }
 
+  if (
+    (obj.readinessState !== undefined &&
+      !SERVER_READINESS_STATES.includes(
+        obj.readinessState as ServerReadinessState,
+      )) ||
+    (obj.readinessTimedOut !== undefined &&
+      typeof obj.readinessTimedOut !== 'boolean') ||
+    (obj.unexpectedExit !== undefined &&
+      typeof obj.unexpectedExit !== 'boolean')
+  ) {
+    return null;
+  }
+
+  const defaultConsoleReadiness: ServerReadinessState =
+    obj.lifecycleState === 'running'
+      ? 'ready'
+      : obj.lifecycleState === 'starting'
+        ? 'starting'
+        : obj.lifecycleState === 'failed'
+          ? 'failed'
+          : 'not_running';
+
   return {
     instanceId: obj.instanceId.trim(),
     lifecycleState: obj.lifecycleState as InstanceLifecycleState,
     processRunning: obj.processRunning,
     processPid: obj.processPid,
     stopTimedOut: obj.stopTimedOut,
+    readinessState:
+      (obj.readinessState as ServerReadinessState | undefined) ??
+      defaultConsoleReadiness,
+    readinessTimedOut: (obj.readinessTimedOut as boolean | undefined) ?? false,
+    unexpectedExit: (obj.unexpectedExit as boolean | undefined) ?? false,
     lastExitCode: obj.lastExitCode,
     lastError: obj.lastError,
     lines,

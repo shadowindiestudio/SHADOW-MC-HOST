@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { InstancesView } from './InstancesView';
+import { InstanceLifecyclePanel } from './InstanceLifecyclePanel';
 import { InstanceWizardModal } from './InstanceWizardModal';
 import { getSectionById } from '../lib/navigation';
 import { MINECRAFT_EULA_URL } from '../lib/instances';
@@ -437,3 +438,176 @@ test('InstanceWizardModal renders beginner-friendly step indicator and first ste
   assert.match(html, /1\. Name/);
   assert.match(html, /5\. Review/);
 });
+
+test('InstanceLifecyclePanel renders Stage 10 process vs readiness badges, timeout, restart-required, launch args, and unexpected exit alerts', () => {
+  const sampleInstance = {
+    schemaVersion: 1,
+    instanceId: 'inst_195a_001_0099',
+    name: 'Stage 10 Realm',
+    minecraftVersion: '1.21.11',
+    serverSoftware: 'papermc' as const,
+    paperBuildId: 133,
+    selectedJavaId: 'java_21',
+    selectedJavaPath: 'C:\\Java\\21\\bin\\java.exe',
+    selectedJavaMajor: 21,
+    memoryMinMb: 1024,
+    memoryMaxMb: 2048,
+    startupPreset: 'balanced' as const,
+    jvmArgs: [],
+    lifecycleState: 'starting' as const,
+    instanceDirectory: 'C:\\AppData\\instances\\inst_195a_001_0099',
+    serverDirectory: 'C:\\AppData\\instances\\inst_195a_001_0099\\server',
+    logsDirectory: 'C:\\AppData\\instances\\inst_195a_001_0099\\logs',
+    backupsDirectory: 'C:\\AppData\\instances\\inst_195a_001_0099\\backups',
+    createdAtEpochMs: 1734000000000,
+    updatedAtEpochMs: 1734000000000,
+  };
+
+  const baseProps = {
+    mode: 'tauri-desktop' as const,
+    instance: sampleInstance,
+    downloadState: {
+      mode: 'tauri-desktop' as const,
+      loading: false,
+      starting: false,
+      cancelling: false,
+      progress: null,
+      error: null,
+    },
+    consoleState: {
+      mode: 'tauri-desktop' as const,
+      loading: false,
+      report: null,
+      error: null,
+    },
+    paperDetailsState: EMPTY_DETAILS,
+    onRefreshLifecycle: () => {},
+    onFetchVersionBuilds: () => {},
+    onStartPaperDownload: async () => {},
+    onCancelPaperDownload: async () => {},
+    onAcceptEula: async () => {},
+    onInitializeServer: async () => {},
+    onStartServer: async () => {},
+    onStopServer: async () => {},
+    onForceStopServer: async () => {},
+    onRefreshConsole: () => {},
+    onScanJava: () => {},
+    onOpenJavaInstaller: () => {},
+  };
+
+  const baseSnapshot = {
+    instanceId: sampleInstance.instanceId,
+    lifecycleState: 'starting' as const,
+    installedJarName: 'paper-1.21.11-133.jar',
+    installedPaperVersion: '1.21.11',
+    installedPaperBuildId: 133,
+    installedJarSha256: 'c'.repeat(64),
+    installedJarVerified: true,
+    jarVerificationNote: 'SHA-256 verified.',
+    eulaStatus: 'accepted' as const,
+    eulaUrl: MINECRAFT_EULA_URL,
+    eulaAcceptedAtEpochMs: 1734000000000,
+    serverInitialized: true,
+    serverPropertiesExists: true,
+    javaPreflight: {
+      valid: true,
+      compatible: true,
+      requiredMinimumJava: 21,
+      documentedRecommendedJava: 21,
+      selectedJavaMajor: 21,
+      selectedJavaPath: 'C:\\Java\\21\\bin\\java.exe',
+      detectedActualMajor: 21,
+      summary: 'Java 21 verified.',
+      guidance: null,
+    },
+    processRunning: true,
+    processPid: 4242,
+    stopTimedOut: false,
+    readinessState: 'unknown_timed_out' as const,
+    readinessTimedOut: true,
+    readinessTimeoutSecs: 120,
+    startupElapsedMs: 125000,
+    unexpectedExit: false,
+    restartRequired: true,
+    restartRequiredReason:
+      'Startup settings changed since launch (maximum RAM (2048 MB -> 3072 MB)). Restart the server to apply them.',
+    effectiveLaunchArgs: [
+      '-Xms1024M',
+      '-Xmx2048M',
+      '-jar',
+      'paper-1.21.11-133.jar',
+      'nogui',
+    ],
+    canDownload: false,
+    canAcceptEula: false,
+    canInitialize: false,
+    canStart: false,
+    canStop: true,
+    canForceStop: true,
+    lastExitCode: null,
+    lastError: null,
+    blockingReason: null,
+  };
+
+  const timedOutHtml = renderToStaticMarkup(
+    React.createElement(InstanceLifecyclePanel, {
+      ...baseProps,
+      lifecycleState: {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: baseSnapshot,
+        error: null,
+      },
+    }),
+  );
+
+  assert.match(timedOutHtml, /data-testid="process-state-badge"[^>]*>Starting · PID 4242</);
+  assert.match(timedOutHtml, /data-testid="readiness-state-badge"[^>]*>Unknown \(Timed Out\)</);
+  assert.match(timedOutHtml, /Startup Readiness Unknown \(Timed Out\)/);
+  assert.match(timedOutHtml, /still alive and was not stopped automatically/);
+  assert.doesNotMatch(
+    timedOutHtml,
+    /PaperMC JVM process is starting up and streaming console output\./,
+  );
+  assert.match(timedOutHtml, /Restart Required/);
+  assert.match(timedOutHtml, /2048 MB -&gt; 3072 MB/);
+  assert.match(timedOutHtml, /Active Launched JVM Arguments \(Read-Only\)/);
+  assert.match(timedOutHtml, /-Xms1024M -Xmx2048M -jar paper-1\.21\.11-133\.jar nogui/);
+
+  const unexpectedExitHtml = renderToStaticMarkup(
+    React.createElement(InstanceLifecyclePanel, {
+      ...baseProps,
+      instance: { ...sampleInstance, lifecycleState: 'failed' },
+      lifecycleState: {
+        mode: 'tauri-desktop',
+        loading: false,
+        mutating: false,
+        snapshot: {
+          ...baseSnapshot,
+          lifecycleState: 'failed',
+          processRunning: false,
+          processPid: null,
+          readinessState: 'failed',
+          readinessTimedOut: false,
+          restartRequired: false,
+          restartRequiredReason: null,
+          unexpectedExit: true,
+          lastExitCode: 0,
+          lastError:
+            'Server process exited with code 0 before confirming startup readiness. Your world and configuration files are safe.',
+          effectiveLaunchArgs: [],
+          canStart: true,
+          canStop: false,
+          canForceStop: false,
+        },
+        error: null,
+      },
+    }),
+  );
+
+  assert.match(unexpectedExitHtml, /Server Exited Unexpectedly \(Exit Code 0\)/);
+  assert.match(unexpectedExitHtml, /before confirming startup readiness/);
+  assert.doesNotMatch(unexpectedExitHtml, /Active Launched JVM Arguments/);
+});
+

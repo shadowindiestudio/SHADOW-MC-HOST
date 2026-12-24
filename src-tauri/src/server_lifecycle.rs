@@ -20,6 +20,7 @@ use crate::server_instances::{
     validate_instance_id, verify_existing_instance_containment, InstanceLifecycleState,
     ServerInstanceRecord,
 };
+use crate::startup_config::{build_effective_launch_args, validate_startup_config, StartupPreset};
 use reqwest::redirect;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,7 +49,11 @@ pub const MAX_PAPER_JAR_BYTES: u64 = 250 * 1024 * 1024;
 pub const MAX_EULA_FILE_BYTES: u64 = 16 * 1024;
 pub const MAX_CONSOLE_LINES: usize = 1000;
 pub const MAX_CONSOLE_LINE_LEN: usize = 2000;
+pub const MAX_CONSOLE_LINE_BYTES: usize = 4 * 1024;
 pub const DEFAULT_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(20);
+pub const DEFAULT_STARTUP_READINESS_TIMEOUT: Duration = Duration::from_secs(120);
+const SHUTDOWN_GRACEFUL_WAIT: Duration = Duration::from_secs(3);
+const MAX_SHUTDOWN_REAP_WAIT: Duration = Duration::from_secs(2);
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -97,6 +102,17 @@ pub enum ConsoleStreamKind {
     Stdout,
     Stderr,
     System,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerReadinessState {
+    #[default]
+    NotRunning,
+    Starting,
+    Ready,
+    UnknownTimedOut,
+    Failed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,6 +175,14 @@ pub struct InstanceLifecycleSnapshot {
     pub process_running: bool,
     pub process_pid: Option<u32>,
     pub stop_timed_out: bool,
+    pub readiness_state: ServerReadinessState,
+    pub readiness_timed_out: bool,
+    pub readiness_timeout_secs: u64,
+    pub startup_elapsed_ms: Option<u64>,
+    pub unexpected_exit: bool,
+    pub restart_required: bool,
+    pub restart_required_reason: Option<String>,
+    pub effective_launch_args: Vec<String>,
     pub can_download: bool,
     pub can_accept_eula: bool,
     pub can_initialize: bool,
@@ -178,6 +202,9 @@ pub struct ConsoleOutputReport {
     pub process_running: bool,
     pub process_pid: Option<u32>,
     pub stop_timed_out: bool,
+    pub readiness_state: ServerReadinessState,
+    pub readiness_timed_out: bool,
+    pub unexpected_exit: bool,
     pub last_exit_code: Option<i32>,
     pub last_error: Option<String>,
     pub lines: Vec<ConsoleLogLine>,
@@ -219,6 +246,8 @@ pub struct ServerLifecycleStateFile {
     pub server_initialized_at_epoch_ms: Option<u64>,
     pub last_exit_code: Option<i32>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub unexpected_exit: bool,
     pub last_stopped_at_epoch_ms: Option<u64>,
     pub updated_at_epoch_ms: u64,
 }
@@ -288,7 +317,7 @@ pub fn validate_safe_jar_filename(name: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn unique_temp_sibling(dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
+pub(crate) fn unique_temp_sibling(dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
     loop {
         let seq = LIFECYCLE_OP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let candidate = dir.join(format!(
@@ -303,7 +332,11 @@ fn unique_temp_sibling(dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
     }
 }
 
-fn replace_regular_file_safely(dir: &Path, tmp_path: &Path, dest_path: &Path) -> AppResult<()> {
+pub(crate) fn replace_regular_file_safely(
+    dir: &Path,
+    tmp_path: &Path,
+    dest_path: &Path,
+) -> AppResult<()> {
     match fs::rename(tmp_path, dest_path) {
         Ok(()) => Ok(()),
         Err(primary_err) => {
@@ -865,6 +898,7 @@ struct DownloadManagerInner {
     active_by_instance: HashMap<String, (String, Arc<AtomicBool>)>,
 }
 
+#[derive(Clone)]
 pub struct ServerDownloadManager {
     inner: Arc<Mutex<DownloadManagerInner>>,
     download_client: reqwest::Client,
@@ -1284,7 +1318,7 @@ async fn run_papermc_download_task(
         }
     }
 
-    let install_res: AppResult<()> = (|| {
+    let install_res: AppResult<InstanceLifecycleState> = (|| {
         let _guard = instance_io_lock()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1349,7 +1383,7 @@ async fn run_papermc_download_task(
         }
 
         let eula_status = inspect_eula_file(server_dir)?;
-        let props_exists = server_dir.join("server.properties").is_file();
+        let props_exists = server_dir.join("server.properties").pipe_check_regular_file();
         let next_lifecycle = if eula_status != EulaStatusKind::Accepted {
             InstanceLifecycleState::PapermcDownloaded
         } else if props_exists && state.server_initialized_at_epoch_ms.is_some() {
@@ -1358,17 +1392,25 @@ async fn run_papermc_download_task(
             InstanceLifecycleState::EulaAccepted
         };
 
-        update_instance_lifecycle_in_dir(
-            base_data_dir,
-            instance_id,
-            next_lifecycle,
-            Some(build_id),
-        )?;
-        Ok(())
+        Ok(next_lifecycle)
     })();
 
-    if let Err(err) = install_res {
-        cleanup_tmp(&tmp_part);
+    let next_lifecycle = match install_res {
+        Ok(state) => state,
+        Err(err) => {
+            cleanup_tmp(&tmp_part);
+            return Err(err.to_string());
+        }
+    };
+
+    // Release instance_io_lock before calling update_instance_lifecycle_in_dir,
+    // which acquires the same non-reentrant mutex internally (fixes S072-001 deadlock).
+    if let Err(err) = update_instance_lifecycle_in_dir(
+        base_data_dir,
+        instance_id,
+        next_lifecycle,
+        Some(build_id),
+    ) {
         return Err(err.to_string());
     }
 
@@ -1453,7 +1495,7 @@ pub fn accept_instance_eula_in_dir(
 
     let (_, jar_ok, _) = verify_installed_jar_integrity(&server_dir, &state);
     if jar_ok {
-        let props_ok = server_dir.join("server.properties").is_file();
+        let props_ok = server_dir.join("server.properties").pipe_check_regular_file();
         let next_state = if props_ok && state.server_initialized_at_epoch_ms.is_some() {
             InstanceLifecycleState::ReadyToStart
         } else {
@@ -1554,71 +1596,316 @@ pub fn initialize_server_instance_in_dir(
 }
 
 struct ManagedProcessEntry {
+    run_id: u64,
     instance_id: String,
     status: InstanceLifecycleState,
+    readiness_state: ServerReadinessState,
+    readiness_timed_out: bool,
+    ready_at_epoch_ms: Option<u64>,
+    unexpected_exit: bool,
     pid: Option<u32>,
     started_at_epoch_ms: u64,
+    launched_at_instant: Instant,
     stop_requested_at: Option<Instant>,
     stop_timed_out: bool,
     force_killed: bool,
+    intentional_shutdown: bool,
+    reaped_by_shutdown: bool,
     last_exit_code: Option<i32>,
     last_error: Option<String>,
+    launched_memory_min_mb: u32,
+    launched_memory_max_mb: u32,
+    launched_startup_preset: StartupPreset,
+    launched_jvm_args: Vec<String>,
+    effective_launch_args: Vec<String>,
+    launch_java_preflight: JavaPreflightReport,
+    launch_jar_name: String,
     child: Arc<Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     console: VecDeque<ConsoleLogLine>,
     next_seq: u64,
 }
 
+fn strip_ansi_csi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_digit() || next == ';' || next == '?' {
+                    chars.next();
+                } else {
+                    if ('@'..='~').contains(&next) {
+                        chars.next();
+                    }
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Conservatively matches PaperMC / Vanilla INFO startup-completion log lines
+/// (e.g. `[12:34:56 INFO]: Done (4.215s)! For help, type "help"` or
+/// `[12:34:56] [Server thread/INFO]: Done (4.215s)! For help, type "help"`).
+/// Rejects player chat, plugin prefixes, WARN/ERROR lines, MOTD echoes, and bare lines.
+pub(crate) fn is_server_ready_log_line(raw_line: &str) -> bool {
+    let cleaned = strip_ansi_csi(raw_line);
+    let trimmed = cleaned.trim();
+    let Some((header, msg)) = trimmed.split_once("]: ") else {
+        return false;
+    };
+    if !header.starts_with('[') {
+        return false;
+    }
+    if !(header.ends_with(" INFO") || header.ends_with("/INFO")) {
+        return false;
+    }
+    let header_upper = header.to_ascii_uppercase();
+    for forbidden in ["WARN", "ERROR", "FATAL", "DEBUG", "TRACE", "CHAT", "NOT SECURE"] {
+        if header_upper.contains(forbidden) {
+            return false;
+        }
+    }
+    let Some(after_done) = msg.strip_prefix("Done (") else {
+        return false;
+    };
+    let Some((duration_part, rest)) = after_done.split_once("s)! For help, type ") else {
+        return false;
+    };
+    if duration_part.is_empty()
+        || duration_part.starts_with('.')
+        || duration_part.ends_with('.')
+        || !duration_part.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || duration_part.bytes().filter(|&b| b == b'.').count() > 1
+    {
+        return false;
+    }
+    matches!(rest, "\"help\"" | "\"help\" or \"?\"" | "help")
+}
+
+/// Reads a single line incrementally with a strict byte cap on buffered memory.
+/// If a line exceeds `max_bytes`, buffering stops while bytes continue draining
+/// through the next newline so subsequent lines remain aligned.
+pub(crate) fn read_bounded_line<R: Read>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> std::io::Result<Option<(String, bool)>> {
+    let cap = max_bytes.max(1);
+    let mut buf: Vec<u8> = Vec::with_capacity(cap.min(512));
+    let mut saw_any_byte = false;
+    let mut truncated = false;
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if available.is_empty() {
+            break;
+        }
+        saw_any_byte = true;
+
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let slice = match newline_pos {
+            Some(idx) => &available[..idx],
+            None => available,
+        };
+
+        if !truncated {
+            let remaining = cap.saturating_sub(buf.len());
+            let to_copy = slice.len().min(remaining);
+            buf.extend_from_slice(&slice[..to_copy]);
+            if slice.len() > remaining {
+                truncated = true;
+            }
+        }
+
+        let consume_len = match newline_pos {
+            Some(idx) => idx + 1,
+            None => available.len(),
+        };
+        let finished = newline_pos.is_some();
+        reader.consume(consume_len);
+
+        if finished {
+            break;
+        }
+    }
+
+    if !saw_any_byte {
+        return Ok(None);
+    }
+
+    if !truncated && buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    let decoded = String::from_utf8_lossy(&buf).into_owned();
+    Ok(Some((decoded, truncated)))
+}
+
 #[derive(Default)]
 struct ProcessManagerInner {
     processes: HashMap<String, ManagedProcessEntry>,
+    shutting_down: bool,
 }
 
+struct ProcessManagerShutdownGuard {
+    inner: Arc<Mutex<ProcessManagerInner>>,
+}
+
+impl Drop for ProcessManagerShutdownGuard {
+    fn drop(&mut self) {
+        shutdown_process_manager_inner(&self.inner);
+    }
+}
+
+#[derive(Clone)]
 pub struct ServerProcessManager {
     inner: Arc<Mutex<ProcessManagerInner>>,
+    _shutdown_guard: Arc<ProcessManagerShutdownGuard>,
     graceful_stop_timeout: Duration,
+    startup_readiness_timeout: Duration,
 }
 
 impl Default for ServerProcessManager {
     fn default() -> Self {
+        let inner = Arc::new(Mutex::new(ProcessManagerInner::default()));
+        let shutdown_guard = Arc::new(ProcessManagerShutdownGuard {
+            inner: inner.clone(),
+        });
         Self {
-            inner: Arc::new(Mutex::new(ProcessManagerInner::default())),
+            inner,
+            _shutdown_guard: shutdown_guard,
             graceful_stop_timeout: DEFAULT_GRACEFUL_STOP_TIMEOUT,
+            startup_readiness_timeout: DEFAULT_STARTUP_READINESS_TIMEOUT,
         }
     }
 }
 
-impl Drop for ServerProcessManager {
-    fn drop(&mut self) {
-        self.shutdown_all_on_exit();
-    }
+pub(crate) struct ActiveProcessSnapshot {
+    pub status: InstanceLifecycleState,
+    pub pid: Option<u32>,
+    pub stop_timed_out: bool,
+    pub readiness_state: ServerReadinessState,
+    pub readiness_timed_out: bool,
+    pub startup_elapsed_ms: Option<u64>,
+    pub unexpected_exit: bool,
+    pub last_exit_code: Option<i32>,
+    pub last_error: Option<String>,
+    pub launched_memory_min_mb: u32,
+    pub launched_memory_max_mb: u32,
+    pub launched_startup_preset: StartupPreset,
+    pub launched_jvm_args: Vec<String>,
+    pub effective_launch_args: Vec<String>,
+    pub launch_java_preflight: JavaPreflightReport,
+    pub launch_jar_name: String,
 }
 
 impl ServerProcessManager {
     #[cfg(test)]
     pub(crate) fn with_graceful_stop_timeout(timeout: Duration) -> Self {
+        let inner = Arc::new(Mutex::new(ProcessManagerInner::default()));
+        let shutdown_guard = Arc::new(ProcessManagerShutdownGuard {
+            inner: inner.clone(),
+        });
         Self {
-            inner: Arc::new(Mutex::new(ProcessManagerInner::default())),
+            inner,
+            _shutdown_guard: shutdown_guard,
             graceful_stop_timeout: timeout,
+            startup_readiness_timeout: DEFAULT_STARTUP_READINESS_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_timeouts(
+        graceful_stop_timeout: Duration,
+        startup_readiness_timeout: Duration,
+    ) -> Self {
+        let inner = Arc::new(Mutex::new(ProcessManagerInner::default()));
+        let shutdown_guard = Arc::new(ProcessManagerShutdownGuard {
+            inner: inner.clone(),
+        });
+        Self {
+            inner,
+            _shutdown_guard: shutdown_guard,
+            graceful_stop_timeout,
+            startup_readiness_timeout,
+        }
+    }
+
+    pub fn startup_readiness_timeout_secs(&self) -> u64 {
+        self.startup_readiness_timeout.as_secs().max(1)
     }
 
     pub fn is_instance_active(&self, instance_id: &str) -> bool {
         self.inner
             .lock()
             .ok()
-            .and_then(|g| g.processes.get(instance_id).map(|p| {
-                matches!(
-                    p.status,
-                    InstanceLifecycleState::Starting
-                        | InstanceLifecycleState::Running
-                        | InstanceLifecycleState::Stopping
-                )
-            }))
+            .and_then(|g| {
+                g.processes.get(instance_id).map(|p| {
+                    matches!(
+                        p.status,
+                        InstanceLifecycleState::Starting
+                            | InstanceLifecycleState::Running
+                            | InstanceLifecycleState::Stopping
+                    )
+                })
+            })
             .unwrap_or(false)
     }
 
-    pub fn get_active_override(&self, instance_id: &str) -> Option<(InstanceLifecycleState, Option<u32>, bool, Option<i32>, Option<String>)> {
+    pub(crate) fn get_active_snapshot_details(
+        &self,
+        instance_id: &str,
+    ) -> Option<ActiveProcessSnapshot> {
+        let guard = self.inner.lock().ok()?;
+        let entry = guard.processes.get(instance_id)?;
+        let elapsed_ms = if matches!(
+            entry.status,
+            InstanceLifecycleState::Starting
+                | InstanceLifecycleState::Running
+                | InstanceLifecycleState::Stopping
+        ) {
+            Some(u64::try_from(entry.launched_at_instant.elapsed().as_millis()).unwrap_or(u64::MAX))
+        } else {
+            None
+        };
+        Some(ActiveProcessSnapshot {
+            status: entry.status,
+            pid: entry.pid,
+            stop_timed_out: entry.stop_timed_out,
+            readiness_state: entry.readiness_state,
+            readiness_timed_out: entry.readiness_timed_out,
+            startup_elapsed_ms: elapsed_ms,
+            unexpected_exit: entry.unexpected_exit,
+            last_exit_code: entry.last_exit_code,
+            last_error: entry.last_error.clone(),
+            launched_memory_min_mb: entry.launched_memory_min_mb,
+            launched_memory_max_mb: entry.launched_memory_max_mb,
+            launched_startup_preset: entry.launched_startup_preset,
+            launched_jvm_args: entry.launched_jvm_args.clone(),
+            effective_launch_args: entry.effective_launch_args.clone(),
+            launch_java_preflight: entry.launch_java_preflight.clone(),
+            launch_jar_name: entry.launch_jar_name.clone(),
+        })
+    }
+
+    pub fn get_active_override(
+        &self,
+        instance_id: &str,
+    ) -> Option<(
+        InstanceLifecycleState,
+        Option<u32>,
+        bool,
+        Option<i32>,
+        Option<String>,
+    )> {
         let guard = self.inner.lock().ok()?;
         let entry = guard.processes.get(instance_id)?;
         Some((
@@ -1637,6 +1924,34 @@ impl ServerProcessManager {
         minimum_java_version: Option<u32>,
     ) -> AppResult<ConsoleOutputReport> {
         let valid_id = validate_instance_id(instance_id)?;
+        // Fast path: when the process manager already tracks this instance, read state + lines
+        // directly from memory instead of re-hashing the JAR or re-spawning `java -version`.
+        let mem_report = self.inner.lock().ok().and_then(|g| {
+            let entry = g.processes.get(&valid_id)?;
+            let process_running = matches!(
+                entry.status,
+                InstanceLifecycleState::Starting
+                    | InstanceLifecycleState::Running
+                    | InstanceLifecycleState::Stopping
+            );
+            Some(ConsoleOutputReport {
+                instance_id: valid_id.clone(),
+                lifecycle_state: entry.status,
+                process_running,
+                process_pid: if process_running { entry.pid } else { None },
+                stop_timed_out: process_running && entry.stop_timed_out,
+                readiness_state: entry.readiness_state,
+                readiness_timed_out: process_running && entry.readiness_timed_out,
+                unexpected_exit: entry.unexpected_exit,
+                last_exit_code: entry.last_exit_code,
+                last_error: entry.last_error.clone(),
+                lines: entry.console.iter().cloned().collect(),
+            })
+        });
+        if let Some(report) = mem_report {
+            return Ok(report);
+        }
+
         let snapshot = get_instance_lifecycle_snapshot_in_dir(
             base_data_dir,
             &valid_id,
@@ -1644,40 +1959,62 @@ impl ServerProcessManager {
             self,
             None,
         )?;
-        let lines = self
-            .inner
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.processes
-                    .get(&valid_id)
-                    .map(|p| p.console.iter().cloned().collect())
-            })
-            .unwrap_or_default();
-
         Ok(ConsoleOutputReport {
             instance_id: valid_id,
             lifecycle_state: snapshot.lifecycle_state,
             process_running: snapshot.process_running,
             process_pid: snapshot.process_pid,
             stop_timed_out: snapshot.stop_timed_out,
+            readiness_state: snapshot.readiness_state,
+            readiness_timed_out: snapshot.readiness_timed_out,
+            unexpected_exit: snapshot.unexpected_exit,
             last_exit_code: snapshot.last_exit_code,
             last_error: snapshot.last_error,
-            lines,
+            lines: Vec::new(),
         })
     }
 
-    fn push_console_line(
+    fn push_console_line_for_run(
         inner: &Arc<Mutex<ProcessManagerInner>>,
         instance_id: &str,
         stream: ConsoleStreamKind,
         raw_line: &str,
+        expected_run_id: u64,
     ) {
-        let trimmed: String = raw_line.chars().take(MAX_CONSOLE_LINE_LEN).collect();
+        let _ = Self::push_console_line_with_truncation(
+            inner,
+            instance_id,
+            stream,
+            raw_line,
+            false,
+            Some(expected_run_id),
+        );
+    }
+
+    /// Appends a bounded log line and atomically transitions Starting -> Running when a
+    /// verified PaperMC startup-completion line arrives on stdout for the matching run_id.
+    /// Returns `true` if this line triggered the Running transition.
+    fn push_console_line_with_truncation(
+        inner: &Arc<Mutex<ProcessManagerInner>>,
+        instance_id: &str,
+        stream: ConsoleStreamKind,
+        raw_line: &str,
+        truncated_by_reader: bool,
+        expected_run_id: Option<u64>,
+    ) -> bool {
+        let mut display: String = raw_line.chars().take(MAX_CONSOLE_LINE_LEN).collect();
+        if truncated_by_reader {
+            display.push_str(" ... [line truncated]");
+        }
         let mut guard = inner.lock().unwrap_or_else(|p| p.into_inner());
         let Some(entry) = guard.processes.get_mut(instance_id) else {
-            return;
+            return false;
         };
+        if let Some(run_id) = expected_run_id {
+            if entry.run_id != run_id {
+                return false;
+            }
+        }
         entry.next_seq += 1;
         let seq = entry.next_seq;
         if entry.console.len() >= MAX_CONSOLE_LINES {
@@ -1687,15 +2024,20 @@ impl ServerProcessManager {
             seq,
             timestamp_epoch_ms: current_epoch_ms(),
             stream,
-            line: trimmed.clone(),
+            line: display,
         });
         if stream == ConsoleStreamKind::Stdout
+            && !truncated_by_reader
             && entry.status == InstanceLifecycleState::Starting
-            && trimmed.contains("Done (")
-            && trimmed.contains("For help, type")
+            && is_server_ready_log_line(raw_line)
         {
             entry.status = InstanceLifecycleState::Running;
+            entry.readiness_state = ServerReadinessState::Ready;
+            entry.readiness_timed_out = false;
+            entry.ready_at_epoch_ms = Some(current_epoch_ms());
+            return true;
         }
+        false
     }
 
     pub fn start_server_instance(
@@ -1781,13 +2123,29 @@ impl ServerProcessManager {
         let java_exe = record.selected_java_path.clone().ok_or_else(|| {
             AppError::InvalidInput("No Java runtime path assigned to this instance.".to_string())
         })?;
+        let validated_jvm_args = validate_startup_config(record.startup_preset, &record.jvm_args)?;
+        let effective_args = build_effective_launch_args(
+            record.memory_min_mb,
+            record.memory_max_mb,
+            record.startup_preset,
+            &validated_jvm_args,
+            &jar_name,
+        );
 
         // Reserve active slot before spawning to prevent duplicate launches.
+        let run_id = LIFECYCLE_OP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let launched_at_instant = Instant::now();
+        let started_at_epoch_ms = current_epoch_ms();
         {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| AppError::Internal("Process manager lock poisoned.".to_string()))?;
+            if guard.shutting_down {
+                return Err(AppError::InvalidInput(
+                    "Application is shutting down; cannot start a new server process.".to_string(),
+                ));
+            }
             if let Some(existing) = guard.processes.get(&valid_id) {
                 if matches!(
                     existing.status,
@@ -1805,15 +2163,30 @@ impl ServerProcessManager {
             guard.processes.insert(
                 valid_id.clone(),
                 ManagedProcessEntry {
+                    run_id,
                     instance_id: valid_id.clone(),
                     status: InstanceLifecycleState::Starting,
+                    readiness_state: ServerReadinessState::Starting,
+                    readiness_timed_out: false,
+                    ready_at_epoch_ms: None,
+                    unexpected_exit: false,
                     pid: None,
-                    started_at_epoch_ms: current_epoch_ms(),
+                    started_at_epoch_ms,
+                    launched_at_instant,
                     stop_requested_at: None,
                     stop_timed_out: false,
                     force_killed: false,
+                    intentional_shutdown: false,
+                    reaped_by_shutdown: false,
                     last_exit_code: None,
                     last_error: None,
+                    launched_memory_min_mb: record.memory_min_mb,
+                    launched_memory_max_mb: record.memory_max_mb,
+                    launched_startup_preset: record.startup_preset,
+                    launched_jvm_args: validated_jvm_args.clone(),
+                    effective_launch_args: effective_args.clone(),
+                    launch_java_preflight: java_check.clone(),
+                    launch_jar_name: jar_name.clone(),
                     child: child_slot,
                     stdin: stdin_slot,
                     console: VecDeque::with_capacity(64),
@@ -1823,11 +2196,7 @@ impl ServerProcessManager {
         }
 
         let mut cmd = Command::new(&java_exe);
-        cmd.arg(format!("-Xms{}M", record.memory_min_mb))
-            .arg(format!("-Xmx{}M", record.memory_max_mb))
-            .arg("-jar")
-            .arg(&jar_name)
-            .arg("nogui")
+        cmd.args(&effective_args)
             .current_dir(&server_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1839,11 +2208,31 @@ impl ServerProcessManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                let msg = format!("Failed launching Java server process: {err}");
+                let msg = format!(
+                    "Failed to launch the Java server process ({err}). The server is not running. Your world and configuration files are safe. Verify the selected Java runtime and try starting again."
+                );
                 if let Ok(mut guard) = self.inner.lock() {
                     if let Some(entry) = guard.processes.get_mut(&valid_id) {
-                        entry.status = InstanceLifecycleState::Failed;
-                        entry.last_error = Some(msg.clone());
+                        if entry.run_id == run_id {
+                            entry.status = InstanceLifecycleState::Failed;
+                            entry.readiness_state = ServerReadinessState::Failed;
+                            entry.readiness_timed_out = false;
+                            entry.unexpected_exit = false;
+                            entry.pid = None;
+                            entry.last_error = Some(msg.clone());
+                        }
+                    }
+                }
+                {
+                    let _io = instance_io_lock()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Ok(mut state_file) = read_server_state_file(&canonical_dir) {
+                        state_file.last_exit_code = None;
+                        state_file.last_error = Some(msg.clone());
+                        state_file.unexpected_exit = false;
+                        state_file.updated_at_epoch_ms = current_epoch_ms();
+                        let _ = write_server_state_file(&canonical_dir, &state_file);
                     }
                 }
                 let _ = update_instance_lifecycle_in_dir(
@@ -1866,74 +2255,97 @@ impl ServerProcessManager {
                 .inner
                 .lock()
                 .map_err(|_| AppError::Internal("Process manager lock poisoned.".to_string()))?;
-            let entry = guard.processes.get_mut(&valid_id).ok_or_else(|| {
-                AppError::Internal("Server process slot disappeared during launch.".to_string())
-            })?;
+            let shutting_down = guard.shutting_down;
+            let Some(entry) = guard.processes.get_mut(&valid_id) else {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AppError::Internal(
+                    "Server process slot disappeared during launch; spawned process was stopped to avoid orphans."
+                        .to_string(),
+                ));
+            };
+            if entry.run_id != run_id || shutting_down {
+                if entry.run_id == run_id && shutting_down {
+                    entry.status = InstanceLifecycleState::Stopped;
+                    entry.readiness_state = ServerReadinessState::NotRunning;
+                    entry.readiness_timed_out = false;
+                    entry.unexpected_exit = false;
+                }
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AppError::Internal(
+                    "Server launch was superseded or interrupted by shutdown; spawned process was stopped."
+                        .to_string(),
+                ));
+            }
             entry.pid = Some(pid);
             *entry.child.lock().unwrap_or_else(|p| p.into_inner()) = Some(child);
             *entry.stdin.lock().unwrap_or_else(|p| p.into_inner()) = stdin_pipe;
             (entry.child.clone(), entry.stdin.clone())
         };
 
-        Self::push_console_line(
+        Self::push_console_line_for_run(
             &self.inner,
             &valid_id,
             ConsoleStreamKind::System,
             &format!(
-                "Launching PaperMC {} (PID {pid}) with -Xms{}M -Xmx{}M -jar {jar_name} nogui",
-                record.minecraft_version, record.memory_min_mb, record.memory_max_mb
+                "Launching PaperMC {} (PID {pid}) with {}",
+                record.minecraft_version,
+                effective_args.join(" ")
             ),
+            run_id,
         );
 
-        let _ = update_instance_lifecycle_in_dir(
-            base_data_dir,
-            &valid_id,
-            InstanceLifecycleState::Starting,
-            None,
-        );
+        let still_starting_this_run = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.processes.get(&valid_id).map(|p| (p.run_id, p.status)))
+            == Some((run_id, InstanceLifecycleState::Starting));
+        if still_starting_this_run {
+            let _ = update_instance_lifecycle_in_dir(
+                base_data_dir,
+                &valid_id,
+                InstanceLifecycleState::Starting,
+                None,
+            );
+        }
 
-        // Non-blocking stdout reader thread
+        // Bounded incremental stdout reader thread
         if let Some(stdout) = stdout_pipe {
             let inner_stdout = self.inner.clone();
             let id_stdout = valid_id.clone();
             let base_stdout = base_data_dir.to_path_buf();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stdout);
-                let mut buf = Vec::with_capacity(512);
                 loop {
-                    buf.clear();
-                    match reader.read_until(b'\n', &mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let line = String::from_utf8_lossy(&buf)
-                                .trim_end_matches(&['\r', '\n'][..])
-                                .to_string();
-                            let became_running = {
-                                let was_starting = inner_stdout
-                                    .lock()
-                                    .ok()
-                                    .and_then(|g| g.processes.get(&id_stdout).map(|p| p.status))
-                                    == Some(InstanceLifecycleState::Starting);
-                                Self::push_console_line(
-                                    &inner_stdout,
-                                    &id_stdout,
-                                    ConsoleStreamKind::Stdout,
-                                    &line,
-                                );
-                                let now_running = inner_stdout
-                                    .lock()
-                                    .ok()
-                                    .and_then(|g| g.processes.get(&id_stdout).map(|p| p.status))
-                                    == Some(InstanceLifecycleState::Running);
-                                was_starting && now_running
-                            };
+                    match read_bounded_line(&mut reader, MAX_CONSOLE_LINE_BYTES) {
+                        Ok(None) | Err(_) => break,
+                        Ok(Some((line, truncated))) => {
+                            let became_running = Self::push_console_line_with_truncation(
+                                &inner_stdout,
+                                &id_stdout,
+                                ConsoleStreamKind::Stdout,
+                                &line,
+                                truncated,
+                                Some(run_id),
+                            );
                             if became_running {
-                                let _ = update_instance_lifecycle_in_dir(
-                                    &base_stdout,
-                                    &id_stdout,
-                                    InstanceLifecycleState::Running,
-                                    None,
-                                );
+                                let still_running_this_run = inner_stdout
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.processes.get(&id_stdout).map(|p| (p.run_id, p.status)))
+                                    == Some((run_id, InstanceLifecycleState::Running));
+                                if still_running_this_run {
+                                    let _ = update_instance_lifecycle_in_dir(
+                                        &base_stdout,
+                                        &id_stdout,
+                                        InstanceLifecycleState::Running,
+                                        None,
+                                    );
+                                }
                             }
                         }
                     }
@@ -1941,26 +2353,23 @@ impl ServerProcessManager {
             });
         }
 
-        // Non-blocking stderr reader thread
+        // Bounded incremental stderr reader thread
         if let Some(stderr) = stderr_pipe {
             let inner_stderr = self.inner.clone();
             let id_stderr = valid_id.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stderr);
-                let mut buf = Vec::with_capacity(512);
                 loop {
-                    buf.clear();
-                    match reader.read_until(b'\n', &mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let line = String::from_utf8_lossy(&buf)
-                                .trim_end_matches(&['\r', '\n'][..])
-                                .to_string();
-                            Self::push_console_line(
+                    match read_bounded_line(&mut reader, MAX_CONSOLE_LINE_BYTES) {
+                        Ok(None) | Err(_) => break,
+                        Ok(Some((line, truncated))) => {
+                            let _ = Self::push_console_line_with_truncation(
                                 &inner_stderr,
                                 &id_stderr,
                                 ConsoleStreamKind::Stderr,
                                 &line,
+                                truncated,
+                                Some(run_id),
                             );
                         }
                     }
@@ -1974,6 +2383,8 @@ impl ServerProcessManager {
         let base_mon = base_data_dir.to_path_buf();
         let canonical_mon = canonical_dir;
         let stop_timeout = self.graceful_stop_timeout;
+        let readiness_timeout = self.startup_readiness_timeout;
+        let my_run_id = run_id;
 
         thread::spawn(move || loop {
             thread::sleep(Duration::from_millis(80));
@@ -1984,7 +2395,7 @@ impl ServerProcessManager {
                     Some(c) => match c.try_wait() {
                         Ok(Some(status)) => {
                             *child_guard = None;
-                            Some(Ok(status))
+                            Some(Ok(Some(status)))
                         }
                         Ok(None) => None,
                         Err(err) => {
@@ -1992,109 +2403,228 @@ impl ServerProcessManager {
                             Some(Err(err))
                         }
                     },
-                    None => Some(Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        "Managed child handle missing",
-                    ))),
+                    None => Some(Ok(None)),
                 }
             };
 
             if let Some(done) = wait_result {
                 *stdin_arc.lock().unwrap_or_else(|p| p.into_inner()) = None;
 
-                let (final_state, exit_code, err_msg, log_msg) = {
+                let (final_state, exit_code, err_msg, unexpected_exit, log_msg) = {
                     let mut guard = inner_mon.lock().unwrap_or_else(|p| p.into_inner());
                     let Some(entry) = guard.processes.get_mut(&id_mon) else {
                         return;
                     };
+                    if entry.run_id != my_run_id {
+                        return;
+                    }
 
                     let was_stopping = entry.status == InstanceLifecycleState::Stopping;
                     let was_forced = entry.force_killed;
+                    let was_intentional_shutdown =
+                        entry.intentional_shutdown || entry.reaped_by_shutdown;
+                    let was_ready = entry.ready_at_epoch_ms.is_some();
 
-                    let (state, code, error_opt, msg) = match done {
-                        Ok(exit_status) => {
+                    let (state, readiness, code, error_opt, is_unexpected, msg) = match done {
+                        Ok(Some(exit_status)) => {
                             let code = exit_status.code();
                             if was_forced {
                                 (
                                     InstanceLifecycleState::Stopped,
+                                    ServerReadinessState::NotRunning,
                                     code,
                                     Some("Server was forcefully terminated by user.".to_string()),
+                                    false,
                                     format!("Server process terminated via Force Stop (code {code:?})."),
                                 )
-                            } else if exit_status.success() && was_stopping {
+                            } else if exit_status.success() && (was_stopping || was_intentional_shutdown) {
                                 (
                                     InstanceLifecycleState::Stopped,
+                                    ServerReadinessState::NotRunning,
                                     code,
                                     None,
+                                    false,
                                     "Server stopped cleanly (exit code 0).".to_string(),
                                 )
-                            } else if exit_status.success() {
+                            } else if was_intentional_shutdown {
                                 (
                                     InstanceLifecycleState::Stopped,
+                                    ServerReadinessState::NotRunning,
                                     code,
                                     None,
-                                    "Server process exited cleanly (exit code 0).".to_string(),
+                                    false,
+                                    format!("Server stopped during application exit (code {code:?})."),
+                                )
+                            } else if exit_status.success() && !was_ready {
+                                let err_text = "Server process exited with code 0 before confirming startup readiness. The server is not running. Your world and configuration files are safe. Check the console output above for startup warnings, EULA issues, or port conflicts before starting again.".to_string();
+                                (
+                                    InstanceLifecycleState::Failed,
+                                    ServerReadinessState::Failed,
+                                    code,
+                                    Some(err_text.clone()),
+                                    true,
+                                    err_text,
+                                )
+                            } else if exit_status.success() {
+                                let err_text = "Server process exited with code 0 without a Stop Server request from this app. The server is no longer running. Your world and configuration files are safe. Review the console output (for example, an in-game /stop command) or click Start Server to run it again.".to_string();
+                                (
+                                    InstanceLifecycleState::Stopped,
+                                    ServerReadinessState::NotRunning,
+                                    code,
+                                    Some(err_text.clone()),
+                                    true,
+                                    err_text,
                                 )
                             } else {
                                 let err_text = format!(
-                                    "Server process exited unexpectedly (exit code {:?}). Check console logs.",
+                                    "Server process exited unexpectedly (exit code {:?}). The server is no longer running. Your world and configuration files are safe. Check the console output above for errors (such as out-of-memory or port-in-use messages), adjust settings if needed, and start again.",
                                     code
                                 );
                                 (
                                     InstanceLifecycleState::Failed,
+                                    ServerReadinessState::Failed,
                                     code,
                                     Some(err_text.clone()),
+                                    true,
+                                    err_text,
+                                )
+                            }
+                        }
+                        Ok(None) => {
+                            if was_intentional_shutdown {
+                                (
+                                    InstanceLifecycleState::Stopped,
+                                    ServerReadinessState::NotRunning,
+                                    entry.last_exit_code,
+                                    None,
+                                    false,
+                                    "Server stopped during application exit.".to_string(),
+                                )
+                            } else {
+                                let err_text =
+                                    "Lost track of server process because its managed handle is missing. The server may no longer be running. Your world and configuration files are safe. Check Task Manager for any leftover Java process before starting again."
+                                        .to_string();
+                                (
+                                    InstanceLifecycleState::Failed,
+                                    ServerReadinessState::Failed,
+                                    None,
+                                    Some(err_text.clone()),
+                                    true,
                                     err_text,
                                 )
                             }
                         }
                         Err(err) => {
-                            let err_text = format!("Lost track of server process: {err}");
-                            (
-                                InstanceLifecycleState::Failed,
-                                None,
-                                Some(err_text.clone()),
-                                err_text,
-                            )
+                            if was_intentional_shutdown {
+                                (
+                                    InstanceLifecycleState::Stopped,
+                                    ServerReadinessState::NotRunning,
+                                    entry.last_exit_code,
+                                    None,
+                                    false,
+                                    "Server stopped during application exit.".to_string(),
+                                )
+                            } else {
+                                let err_text = format!(
+                                    "Lost track of server process ({err}). The server may no longer be running. Your world and configuration files are safe. Check Task Manager for any leftover Java process before starting again."
+                                );
+                                (
+                                    InstanceLifecycleState::Failed,
+                                    ServerReadinessState::Failed,
+                                    None,
+                                    Some(err_text.clone()),
+                                    true,
+                                    err_text,
+                                )
+                            }
                         }
                     };
 
                     entry.status = state;
+                    entry.readiness_state = readiness;
+                    entry.readiness_timed_out = false;
+                    entry.unexpected_exit = is_unexpected;
                     entry.pid = None;
                     entry.stop_timed_out = false;
                     entry.last_exit_code = code;
                     entry.last_error = error_opt.clone();
-                    (state, code, error_opt, msg)
+                    (state, code, error_opt, is_unexpected, msg)
                 };
 
-                Self::push_console_line(
+                Self::push_console_line_for_run(
                     &inner_mon,
                     &id_mon,
                     ConsoleStreamKind::System,
                     &log_msg,
+                    my_run_id,
                 );
 
-                {
-                    let _io = instance_io_lock()
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Ok(mut state_file) = read_server_state_file(&canonical_mon) {
-                        state_file.last_exit_code = exit_code;
-                        state_file.last_error = err_msg;
-                        state_file.last_stopped_at_epoch_ms = Some(current_epoch_ms());
-                        state_file.updated_at_epoch_ms = current_epoch_ms();
-                        let _ = write_server_state_file(&canonical_mon, &state_file);
+                let still_owns_slot = inner_mon
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.processes.get(&id_mon).map(|p| p.run_id))
+                    == Some(my_run_id);
+                if still_owns_slot {
+                    {
+                        let _io = instance_io_lock()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if let Ok(mut state_file) = read_server_state_file(&canonical_mon) {
+                            state_file.last_exit_code = exit_code;
+                            state_file.last_error = err_msg;
+                            state_file.unexpected_exit = unexpected_exit;
+                            state_file.last_stopped_at_epoch_ms = Some(current_epoch_ms());
+                            state_file.updated_at_epoch_ms = current_epoch_ms();
+                            let _ = write_server_state_file(&canonical_mon, &state_file);
+                        }
                     }
+                    let _ = update_instance_lifecycle_in_dir(&base_mon, &id_mon, final_state, None);
                 }
-                let _ = update_instance_lifecycle_in_dir(&base_mon, &id_mon, final_state, None);
                 return;
+            }
+
+            // Check startup readiness timeout without auto-killing the live process
+            let should_emit_readiness_timeout = {
+                let mut guard = inner_mon.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(entry) = guard.processes.get_mut(&id_mon) {
+                    if entry.run_id == my_run_id
+                        && entry.status == InstanceLifecycleState::Starting
+                        && entry.readiness_state == ServerReadinessState::Starting
+                        && !entry.readiness_timed_out
+                        && entry.launched_at_instant.elapsed() >= readiness_timeout
+                    {
+                        entry.readiness_state = ServerReadinessState::UnknownTimedOut;
+                        entry.readiness_timed_out = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+
+            if should_emit_readiness_timeout {
+                Self::push_console_line_for_run(
+                    &inner_mon,
+                    &id_mon,
+                    ConsoleStreamKind::System,
+                    &format!(
+                        "Startup readiness could not be confirmed after {} seconds. The Java server process is still running and was NOT stopped automatically. Your world data is unaffected. Check the console output to see if world generation is still progressing, or use Stop Server if you want to cancel startup.",
+                        readiness_timeout.as_secs()
+                    ),
+                    my_run_id,
+                );
             }
 
             // Check graceful stop timeout without silently force-killing
             let should_emit_timeout = {
                 let mut guard = inner_mon.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(entry) = guard.processes.get_mut(&id_mon) {
-                    if entry.status == InstanceLifecycleState::Stopping && !entry.stop_timed_out {
+                    if entry.run_id == my_run_id
+                        && entry.status == InstanceLifecycleState::Stopping
+                        && !entry.stop_timed_out
+                    {
                         if let Some(requested_at) = entry.stop_requested_at {
                             if requested_at.elapsed() >= stop_timeout {
                                 entry.stop_timed_out = true;
@@ -2114,11 +2644,12 @@ impl ServerProcessManager {
             };
 
             if should_emit_timeout {
-                Self::push_console_line(
+                Self::push_console_line_for_run(
                     &inner_mon,
                     &id_mon,
                     ConsoleStreamKind::System,
                     "Graceful stop timed out waiting for server shutdown. Use Force Stop if the server is unresponsive.",
+                    my_run_id,
                 );
             }
         });
@@ -2140,7 +2671,7 @@ impl ServerProcessManager {
     ) -> AppResult<InstanceLifecycleSnapshot> {
         let valid_id = validate_instance_id(instance_id)?;
 
-        let stdin_arc = {
+        let (my_run_id, stdin_arc) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -2159,7 +2690,7 @@ impl ServerProcessManager {
             entry.status = InstanceLifecycleState::Stopping;
             entry.stop_requested_at = Some(Instant::now());
             entry.stop_timed_out = false;
-            entry.stdin.clone()
+            (entry.run_id, entry.stdin.clone())
         };
 
         let send_res = {
@@ -2175,27 +2706,37 @@ impl ServerProcessManager {
         };
 
         if let Err(err) = send_res {
-            Self::push_console_line(
+            Self::push_console_line_for_run(
                 &self.inner,
                 &valid_id,
                 ConsoleStreamKind::System,
                 &format!("Could not write 'stop' command to server stdin ({err}); waiting for exit or Force Stop."),
+                my_run_id,
             );
         } else {
-            Self::push_console_line(
+            Self::push_console_line_for_run(
                 &self.inner,
                 &valid_id,
                 ConsoleStreamKind::System,
                 "Sent graceful 'stop' command to server console.",
+                my_run_id,
             );
         }
 
-        let _ = update_instance_lifecycle_in_dir(
-            base_data_dir,
-            &valid_id,
-            InstanceLifecycleState::Stopping,
-            None,
-        );
+        let still_stopping_this_run = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.processes.get(&valid_id).map(|p| (p.run_id, p.status)))
+            == Some((my_run_id, InstanceLifecycleState::Stopping));
+        if still_stopping_this_run {
+            let _ = update_instance_lifecycle_in_dir(
+                base_data_dir,
+                &valid_id,
+                InstanceLifecycleState::Stopping,
+                None,
+            );
+        }
 
         get_instance_lifecycle_snapshot_in_dir(
             base_data_dir,
@@ -2220,7 +2761,7 @@ impl ServerProcessManager {
         }
         let valid_id = validate_instance_id(&input.instance_id)?;
 
-        let child_arc = {
+        let (my_run_id, child_arc) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -2240,7 +2781,7 @@ impl ServerProcessManager {
             }
             entry.force_killed = true;
             entry.status = InstanceLifecycleState::Stopping;
-            entry.child.clone()
+            (entry.run_id, entry.child.clone())
         };
 
         {
@@ -2252,11 +2793,12 @@ impl ServerProcessManager {
             }
         }
 
-        Self::push_console_line(
+        Self::push_console_line_for_run(
             &self.inner,
             &valid_id,
             ConsoleStreamKind::System,
             "Force Stop requested: sent termination signal to server process.",
+            my_run_id,
         );
 
         get_instance_lifecycle_snapshot_in_dir(
@@ -2269,63 +2811,188 @@ impl ServerProcessManager {
     }
 
     pub fn shutdown_all_on_exit(&self) {
-        let targets: Vec<(String, Arc<Mutex<Option<Child>>>, Arc<Mutex<Option<ChildStdin>>>)> = {
-            let Ok(guard) = self.inner.lock() else {
-                return;
-            };
-            guard
-                .processes
-                .values()
-                .filter(|p| {
-                    matches!(
-                        p.status,
-                        InstanceLifecycleState::Starting
-                            | InstanceLifecycleState::Running
-                            | InstanceLifecycleState::Stopping
-                    )
-                })
-                .map(|p| (p.instance_id.clone(), p.child.clone(), p.stdin.clone()))
-                .collect()
-        };
+        shutdown_process_manager_inner(&self.inner);
+    }
+}
 
-        if targets.is_empty() {
+fn shutdown_process_manager_inner(inner: &Arc<Mutex<ProcessManagerInner>>) {
+    let targets: Vec<(
+        String,
+        u64,
+        Arc<Mutex<Option<Child>>>,
+        Arc<Mutex<Option<ChildStdin>>>,
+    )> = {
+        let Ok(mut guard) = inner.lock() else {
             return;
-        }
-
-        for (_, _, stdin_arc) in &targets {
-            if let Ok(mut s) = stdin_arc.lock() {
-                if let Some(stdin) = s.as_mut() {
-                    let _ = stdin.write_all(b"stop\n");
-                    let _ = stdin.flush();
-                }
+        };
+        guard.shutting_down = true;
+        let mut collected = Vec::new();
+        for entry in guard.processes.values_mut() {
+            if matches!(
+                entry.status,
+                InstanceLifecycleState::Starting
+                    | InstanceLifecycleState::Running
+                    | InstanceLifecycleState::Stopping
+            ) {
+                entry.intentional_shutdown = true;
+                entry.status = InstanceLifecycleState::Stopping;
+                collected.push((
+                    entry.instance_id.clone(),
+                    entry.run_id,
+                    entry.child.clone(),
+                    entry.stdin.clone(),
+                ));
             }
         }
+        collected
+    };
 
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            let mut any_alive = false;
-            for (_, child_arc, _) in &targets {
-                if let Ok(mut c_guard) = child_arc.lock() {
-                    if let Some(child) = c_guard.as_mut() {
-                        if matches!(child.try_wait(), Ok(None)) {
+    if targets.is_empty() {
+        return;
+    }
+
+    for (_, _, _, stdin_arc) in &targets {
+        if let Ok(mut s) = stdin_arc.lock() {
+            if let Some(mut stdin) = s.take() {
+                let _ = stdin.write_all(b"stop\n");
+                let _ = stdin.flush();
+            }
+        }
+    }
+
+    let deadline = Instant::now() + SHUTDOWN_GRACEFUL_WAIT;
+    while Instant::now() < deadline {
+        let mut any_alive = false;
+        for (instance_id, run_id, child_arc, _) in &targets {
+            let exited_code = if let Ok(mut c_guard) = child_arc.lock() {
+                if let Some(child) = c_guard.as_mut() {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            *c_guard = None;
+                            Some(status.code())
+                        }
+                        Ok(None) => {
                             any_alive = true;
+                            None
+                        }
+                        Err(_) => {
+                            *c_guard = None;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(code) = exited_code {
+                if let Ok(mut guard) = inner.lock() {
+                    if let Some(entry) = guard.processes.get_mut(instance_id) {
+                        if entry.run_id == *run_id {
+                            entry.reaped_by_shutdown = true;
+                            entry.status = InstanceLifecycleState::Stopped;
+                            entry.readiness_state = ServerReadinessState::NotRunning;
+                            entry.readiness_timed_out = false;
+                            entry.unexpected_exit = false;
+                            entry.pid = None;
+                            entry.stop_timed_out = false;
+                            entry.last_exit_code = code;
                         }
                     }
                 }
             }
-            if !any_alive {
-                return;
-            }
-            thread::sleep(Duration::from_millis(80));
         }
+        if !any_alive {
+            return;
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
 
-        for (_, child_arc, _) in &targets {
+    // Send termination signal to unresponsive children on app exit, then poll try_wait()
+    // for a bounded reap window instead of blocking indefinitely on Child::wait().
+    let mut pending_reap: Vec<(String, u64, Arc<Mutex<Option<Child>>>)> = Vec::new();
+    for (instance_id, run_id, child_arc, _) in &targets {
+        if let Ok(mut c_guard) = child_arc.lock() {
+            if let Some(child) = c_guard.as_mut() {
+                let _ = child.kill();
+                pending_reap.push((instance_id.clone(), *run_id, child_arc.clone()));
+            }
+        }
+    }
+
+    let reap_deadline = Instant::now() + MAX_SHUTDOWN_REAP_WAIT;
+    while !pending_reap.is_empty() && Instant::now() < reap_deadline {
+        let mut still_waiting = Vec::new();
+        for (instance_id, run_id, child_arc) in pending_reap {
+            let mut reaped = false;
+            let mut exit_code = None;
             if let Ok(mut c_guard) = child_arc.lock() {
-                if let Some(mut child) = c_guard.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                match c_guard.as_mut() {
+                    Some(child) => match child.try_wait() {
+                        Ok(Some(status)) => {
+                            exit_code = status.code();
+                            *c_guard = None;
+                            reaped = true;
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            *c_guard = None;
+                            reaped = true;
+                        }
+                    },
+                    None => {
+                        reaped = true;
+                    }
+                }
+            } else {
+                reaped = true;
+            }
+            if reaped {
+                if let Ok(mut guard) = inner.lock() {
+                    if let Some(entry) = guard.processes.get_mut(&instance_id) {
+                        if entry.run_id == run_id {
+                            entry.reaped_by_shutdown = true;
+                            entry.status = InstanceLifecycleState::Stopped;
+                            entry.readiness_state = ServerReadinessState::NotRunning;
+                            entry.readiness_timed_out = false;
+                            entry.unexpected_exit = false;
+                            entry.pid = None;
+                            entry.stop_timed_out = false;
+                            if exit_code.is_some() {
+                                entry.last_exit_code = exit_code;
+                            }
+                        }
+                    }
+                }
+            } else {
+                still_waiting.push((instance_id, run_id, child_arc));
+            }
+        }
+        pending_reap = still_waiting;
+        if !pending_reap.is_empty() {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    // If any process remained un-reapable after the bounded window, mark shutdown complete
+    // and release our handles so application exit never hangs indefinitely.
+    for (instance_id, run_id, child_arc) in pending_reap {
+        if let Ok(mut guard) = inner.lock() {
+            if let Some(entry) = guard.processes.get_mut(&instance_id) {
+                if entry.run_id == run_id {
+                    entry.reaped_by_shutdown = true;
+                    entry.status = InstanceLifecycleState::Stopped;
+                    entry.readiness_state = ServerReadinessState::NotRunning;
+                    entry.readiness_timed_out = false;
+                    entry.unexpected_exit = false;
+                    entry.pid = None;
+                    entry.stop_timed_out = false;
                 }
             }
+        }
+        if let Ok(mut c_guard) = child_arc.lock() {
+            *c_guard = None;
         }
     }
 }
@@ -2364,28 +3031,133 @@ pub fn get_instance_lifecycle_snapshot_in_dir(
         )
     };
 
-    let (jar_name, jar_verified, jar_note) =
-        verify_installed_jar_integrity(&server_dir, &state_file);
+    let active_snap = process_manager.get_active_snapshot_details(&valid_id);
+    let active_is_running = active_snap.as_ref().is_some_and(|s| {
+        matches!(
+            s.status,
+            InstanceLifecycleState::Starting
+                | InstanceLifecycleState::Running
+                | InstanceLifecycleState::Stopping
+        )
+    });
 
-    let java_preflight = revalidate_instance_java_blocking(&record, minimum_java_version);
+    // Fast path while actively running: reuse launch-time Java preflight & JAR metadata instead
+    // of re-hashing the entire PaperMC JAR and spawning `java -version` on every poll cycle.
+    let (jar_name, jar_verified, jar_note, java_preflight) = if active_is_running {
+        let snap = active_snap.as_ref().expect("active_is_running checked");
+        (
+            Some(snap.launch_jar_name.clone()),
+            true,
+            None,
+            snap.launch_java_preflight.clone(),
+        )
+    } else {
+        let (j_name, j_ok, j_note) = verify_installed_jar_integrity(&server_dir, &state_file);
+        let j_pre = revalidate_instance_java_blocking(&record, minimum_java_version);
+        (j_name, j_ok, j_note, j_pre)
+    };
+
     let downloading = download_manager
         .map(|dm| dm.is_instance_downloading(&valid_id))
         .unwrap_or(false);
 
-    let active_proc = process_manager.get_active_override(&valid_id);
-    let (proc_state_opt, proc_pid, stop_timed_out, proc_exit_code, proc_error) = match active_proc {
-        Some((st, pid, timed_out, code, err))
-            if matches!(
-                st,
-                InstanceLifecycleState::Starting
-                    | InstanceLifecycleState::Running
-                    | InstanceLifecycleState::Stopping
-            ) =>
-        {
-            (Some(st), pid, timed_out, code, err)
+    let (
+        proc_state_opt,
+        proc_pid,
+        stop_timed_out,
+        readiness_state,
+        readiness_timed_out,
+        startup_elapsed_ms,
+        unexpected_exit,
+        proc_exit_code,
+        proc_error,
+        effective_launch_args,
+        restart_required,
+        restart_required_reason,
+    ) = match active_snap.as_ref() {
+        Some(snap) if active_is_running => {
+            let mut changed = Vec::new();
+            if record.memory_min_mb != snap.launched_memory_min_mb {
+                changed.push(format!(
+                    "minimum RAM ({} MB -> {} MB)",
+                    snap.launched_memory_min_mb, record.memory_min_mb
+                ));
+            }
+            if record.memory_max_mb != snap.launched_memory_max_mb {
+                changed.push(format!(
+                    "maximum RAM ({} MB -> {} MB)",
+                    snap.launched_memory_max_mb, record.memory_max_mb
+                ));
+            }
+            if record.startup_preset != snap.launched_startup_preset {
+                changed.push("startup preset".to_string());
+            }
+            let normalized_saved_args =
+                validate_startup_config(record.startup_preset, &record.jvm_args)
+                    .unwrap_or_else(|_| record.jvm_args.clone());
+            if normalized_saved_args != snap.launched_jvm_args {
+                changed.push("custom JVM arguments".to_string());
+            }
+            let (needs_restart, reason) = if changed.is_empty() {
+                (false, None)
+            } else {
+                (
+                    true,
+                    Some(format!(
+                        "Startup settings changed since launch ({}). Restart the server to apply them.",
+                        changed.join(", ")
+                    )),
+                )
+            };
+            (
+                Some(snap.status),
+                snap.pid,
+                snap.stop_timed_out,
+                snap.readiness_state,
+                snap.readiness_timed_out,
+                snap.startup_elapsed_ms,
+                false,
+                snap.last_exit_code,
+                snap.last_error.clone(),
+                snap.effective_launch_args.clone(),
+                needs_restart,
+                reason,
+            )
         }
-        Some((st, _, _, code, err)) => (Some(st), None, false, code, err),
-        None => (None, None, false, state_file.last_exit_code, state_file.last_error.clone()),
+        Some(snap) => (
+            Some(snap.status),
+            None,
+            false,
+            snap.readiness_state,
+            false,
+            None,
+            snap.unexpected_exit,
+            snap.last_exit_code,
+            snap.last_error.clone(),
+            Vec::new(),
+            false,
+            None,
+        ),
+        None => (
+            None,
+            None,
+            false,
+            if state_file.last_error.is_some()
+                && record.lifecycle_state == InstanceLifecycleState::Failed
+            {
+                ServerReadinessState::Failed
+            } else {
+                ServerReadinessState::NotRunning
+            },
+            false,
+            None,
+            state_file.unexpected_exit,
+            state_file.last_exit_code,
+            state_file.last_error.clone(),
+            Vec::new(),
+            false,
+            None,
+        ),
     };
 
     let server_initialized = props_exists && state_file.server_initialized_at_epoch_ms.is_some();
@@ -2495,6 +3267,14 @@ pub fn get_instance_lifecycle_snapshot_in_dir(
         process_running,
         process_pid: proc_pid,
         stop_timed_out,
+        readiness_state,
+        readiness_timed_out,
+        readiness_timeout_secs: process_manager.startup_readiness_timeout_secs(),
+        startup_elapsed_ms,
+        unexpected_exit,
+        restart_required,
+        restart_required_reason,
+        effective_launch_args,
         can_download,
         can_accept_eula,
         can_initialize,
@@ -2835,7 +3615,7 @@ mod tests {
         // OR make the script handle `-version`! Let's handle `-version` cleanly so start_server_instance works end-to-end!
         fs::write(
             &coop_java,
-            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho 'Done (0.5s)! For help, type \"help\"'\nwhile IFS= read -r line; do\n  if [ \"$line\" = \"stop\" ]; then\n    echo 'Stopping server cleanly'\n    exit 0\n  fi\ndone\n",
+            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho '[12:00:00 INFO]: Done (0.5s)! For help, type \"help\"'\nwhile IFS= read -r line; do\n  if [ \"$line\" = \"stop\" ]; then\n    echo '[12:00:01 INFO]: Stopping server cleanly'\n    exit 0\n  fi\ndone\n",
         )
         .unwrap();
 
@@ -2858,7 +3638,7 @@ mod tests {
         // Now test graceful stop timeout -> explicit Force Stop
         fs::write(
             &coop_java,
-            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho 'Done (0.5s)! For help, type \"help\"'\nsleep 30\n",
+            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho '[12:00:00 INFO]: Done (0.5s)! For help, type \"help\"'\nsleep 30\n",
         )
         .unwrap();
 
@@ -2898,6 +3678,522 @@ mod tests {
             get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
         assert!(!after_force.process_running);
 
+        // Test shutdown_all_on_exit coordinates cleanly with monitor thread (never reports Failed missing handle)
+        pm.start_server_instance(&base, id, Some(21), &dm).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        pm.shutdown_all_on_exit();
+        thread::sleep(Duration::from_millis(200));
+
+        let after_exit_shutdown =
+            get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
+        assert_eq!(
+            after_exit_shutdown.lifecycle_state,
+            InstanceLifecycleState::Stopped
+        );
+        assert!(!after_exit_shutdown.process_running);
+        assert!(after_exit_shutdown
+            .last_error
+            .as_deref()
+            .map(|e| !e.contains("Managed child handle missing"))
+            .unwrap_or(true));
+
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn conservative_readiness_matcher_accepts_startup_and_rejects_spoofed_lines() {
+        assert!(is_server_ready_log_line(
+            "[14:22:01 INFO]: Done (3.412s)! For help, type \"help\""
+        ));
+        assert!(is_server_ready_log_line(
+            "[14:22:01] [Server thread/INFO]: Done (12s)! For help, type \"help\""
+        ));
+        assert!(is_server_ready_log_line(
+            "[14:22:01] [Server thread/INFO]: Done (0.85s)! For help, type \"help\" or \"?\""
+        ));
+        assert!(is_server_ready_log_line(
+            "\x1b[32m[14:22:01 INFO]: Done (2.5s)! For help, type \"help\"\x1b[0m"
+        ));
+
+        let rejected = [
+            "Done (0.5s)! For help, type \"help\"",
+            "[14:22:01 INFO]: <Steve> Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 INFO]: [Not Secure] <Alex> Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 INFO]: [MyPlugin] Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 INFO]: MOTD: Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 WARN]: Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 ERROR]: Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 CHAT]: Done (1.2s)! For help, type \"help\"",
+            "[14:22:01 INFO]: Done (abc)! For help, type \"help\"",
+            "[14:22:01 INFO]: Done (.5s)! For help, type \"help\"",
+            "[14:22:01 INFO]: Done (1.2.3s)! For help, type \"help\"",
+            "[14:22:01 INFO]: Done (1.2s)! For help, type \"help\" extra",
+            "[14:22:01 INFO]: [Server thread/INFO]: Done (1.2s)! For help, type \"help\"",
+        ];
+        for line in rejected {
+            assert!(
+                !is_server_ready_log_line(line),
+                "expected line NOT to match readiness: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_line_reader_caps_memory_drains_remainder_and_handles_utf8_and_eof() {
+        let mut long_payload = "A".repeat(80);
+        long_payload.push_str("\nsecond line\r\n");
+        let mut reader = BufReader::new(long_payload.as_bytes());
+
+        let first = read_bounded_line(&mut reader, 16)
+            .expect("first line")
+            .expect("some first");
+        assert_eq!(first.0.len(), 16);
+        assert!(first.1);
+
+        let second = read_bounded_line(&mut reader, 16)
+            .expect("second line")
+            .expect("some second");
+        assert_eq!(second.0, "second line");
+        assert!(!second.1);
+
+        assert!(read_bounded_line(&mut reader, 16).unwrap().is_none());
+
+        // Missing trailing newline + invalid UTF-8 bytes
+        let raw_bytes: &[u8] = &[b'o', b'k', b' ', 0xFF, 0xFE, b'!'];
+        let mut bad_reader = BufReader::new(raw_bytes);
+        let third = read_bounded_line(&mut bad_reader, 32)
+            .expect("invalid utf8 line")
+            .expect("some third");
+        assert!(!third.1);
+        assert!(third.0.starts_with("ok "));
+        assert!(third.0.ends_with('!'));
+        assert!(read_bounded_line(&mut bad_reader, 32).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage10_readiness_timeout_leaves_process_alive_without_auto_kill() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = temp_base("s10_readiness_timeout");
+        let _ = fs::remove_dir_all(&base);
+
+        let bin_dir = base.join("fake_java");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let slow_java = bin_dir.join("java");
+        fs::write(
+            &slow_java,
+            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho '[12:00:00 INFO]: Preparing level \"world\"'\nwhile IFS= read -r line; do\n  if [ \"$line\" = \"stop\" ]; then\n    exit 0\n  fi\ndone\n",
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&slow_java).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&slow_java, perms).unwrap();
+
+        let created = create_server_instance_in_dir(
+            &base,
+            CreateServerInstanceInput {
+                name: "Slow Start".to_string(),
+                minecraft_version: "1.21.11".to_string(),
+                server_software: ServerSoftwareKind::Papermc,
+                paper_build_id: Some(133),
+                selected_java_id: Some("fake_java".to_string()),
+                selected_java_path: Some(slow_java.to_string_lossy().to_string()),
+                selected_java_major: Some(21),
+                memory_min_mb: 1024,
+                memory_max_mb: 2048,
+            },
+        )
+        .unwrap();
+
+        let id = &created.instance.instance_id;
+        let inst_dir = PathBuf::from(&created.instance.instance_directory);
+        let server_dir = PathBuf::from(&created.instance.server_directory);
+        let jar_path = server_dir.join("paper-1.21.11-133.jar");
+        let sha = write_minimal_valid_jar(&jar_path);
+
+        let mut st = ServerLifecycleStateFile::new_empty();
+        st.installed_jar_name = Some("paper-1.21.11-133.jar".to_string());
+        st.installed_paper_version = Some("1.21.11".to_string());
+        st.installed_paper_build_id = Some(133);
+        st.installed_jar_sha256 = Some(sha);
+        st.installed_jar_size_bytes = Some(fs::metadata(&jar_path).unwrap().len());
+        st.eula_accepted_at_epoch_ms = Some(current_epoch_ms());
+        st.server_initialized_at_epoch_ms = Some(current_epoch_ms());
+        write_server_state_file(&inst_dir, &st).unwrap();
+        fs::write(server_dir.join("eula.txt"), "eula=true\n").unwrap();
+        ensure_baseline_server_properties(&server_dir).unwrap();
+
+        let pm = ServerProcessManager::with_timeouts(
+            Duration::from_millis(500),
+            Duration::from_millis(200),
+        );
+        let dm = ServerDownloadManager::default();
+
+        pm.start_server_instance(&base, id, Some(21), &dm).unwrap();
+        thread::sleep(Duration::from_millis(380));
+
+        let snap =
+            get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
+        assert_eq!(snap.lifecycle_state, InstanceLifecycleState::Starting);
+        assert_eq!(snap.readiness_state, ServerReadinessState::UnknownTimedOut);
+        assert!(snap.readiness_timed_out);
+        assert!(snap.process_running);
+        assert!(snap.can_stop);
+
+        pm.stop_server_instance(&base, id, Some(21)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let stopped =
+            get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
+        assert_eq!(stopped.lifecycle_state, InstanceLifecycleState::Stopped);
+        assert_eq!(stopped.readiness_state, ServerReadinessState::NotRunning);
+        assert!(!stopped.unexpected_exit);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage10_classifies_unexpected_early_exit_zero_and_nonzero_exit_and_allows_restart() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = temp_base("s10_unexpected_exit");
+        let _ = fs::remove_dir_all(&base);
+
+        let bin_dir = base.join("fake_java");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let fake_java = bin_dir.join("java");
+        fs::write(
+            &fake_java,
+            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho '[12:00:00 INFO]: Exiting before ready'\nexit 0\n",
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&fake_java).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_java, perms).unwrap();
+
+        let created = create_server_instance_in_dir(
+            &base,
+            CreateServerInstanceInput {
+                name: "Exit Test".to_string(),
+                minecraft_version: "1.21.11".to_string(),
+                server_software: ServerSoftwareKind::Papermc,
+                paper_build_id: Some(133),
+                selected_java_id: Some("fake_java".to_string()),
+                selected_java_path: Some(fake_java.to_string_lossy().to_string()),
+                selected_java_major: Some(21),
+                memory_min_mb: 1024,
+                memory_max_mb: 2048,
+            },
+        )
+        .unwrap();
+
+        let id = &created.instance.instance_id;
+        let inst_dir = PathBuf::from(&created.instance.instance_directory);
+        let server_dir = PathBuf::from(&created.instance.server_directory);
+        let jar_path = server_dir.join("paper-1.21.11-133.jar");
+        let sha = write_minimal_valid_jar(&jar_path);
+
+        let mut st = ServerLifecycleStateFile::new_empty();
+        st.installed_jar_name = Some("paper-1.21.11-133.jar".to_string());
+        st.installed_paper_version = Some("1.21.11".to_string());
+        st.installed_paper_build_id = Some(133);
+        st.installed_jar_sha256 = Some(sha);
+        st.installed_jar_size_bytes = Some(fs::metadata(&jar_path).unwrap().len());
+        st.eula_accepted_at_epoch_ms = Some(current_epoch_ms());
+        st.server_initialized_at_epoch_ms = Some(current_epoch_ms());
+        write_server_state_file(&inst_dir, &st).unwrap();
+        fs::write(server_dir.join("eula.txt"), "eula=true\n").unwrap();
+        ensure_baseline_server_properties(&server_dir).unwrap();
+
+        let pm = ServerProcessManager::default();
+        let dm = ServerDownloadManager::default();
+
+        // Exit code 0 before readiness -> Failed + unexpected_exit = true
+        pm.start_server_instance(&base, id, Some(21), &dm).unwrap();
+        thread::sleep(Duration::from_millis(220));
+        let early_zero =
+            get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
+        assert_eq!(early_zero.lifecycle_state, InstanceLifecycleState::Failed);
+        assert_eq!(early_zero.readiness_state, ServerReadinessState::Failed);
+        assert!(early_zero.unexpected_exit);
+        assert_eq!(early_zero.last_exit_code, Some(0));
+        assert!(early_zero.can_start);
+
+        // Non-zero exit -> Failed + unexpected_exit = true + restartable
+        fs::write(
+            &fake_java,
+            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho '[12:00:00 ERROR]: Boom' >&2\nexit 1\n",
+        )
+        .unwrap();
+        pm.start_server_instance(&base, id, Some(21), &dm).unwrap();
+        thread::sleep(Duration::from_millis(220));
+        let nonzero =
+            get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
+        assert_eq!(nonzero.lifecycle_state, InstanceLifecycleState::Failed);
+        assert!(nonzero.unexpected_exit);
+        assert_eq!(nonzero.last_exit_code, Some(1));
+        assert!(nonzero.can_start);
+
+        let persisted = read_server_state_file(&inst_dir).unwrap();
+        assert!(persisted.unexpected_exit);
+        assert_eq!(persisted.last_exit_code, Some(1));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage10_detects_stage09_restart_required_and_isolates_multiple_instances() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = temp_base("s10_restart_and_isolation");
+        let _ = fs::remove_dir_all(&base);
+
+        let bin_dir = base.join("fake_java");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let fake_java = bin_dir.join("java");
+        fs::write(
+            &fake_java,
+            "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'openjdk version \"21.0.5\"' >&2\n  exit 0\nfi\necho '[12:00:00 INFO]: Done (0.2s)! For help, type \"help\"'\nwhile IFS= read -r line; do\n  if [ \"$line\" = \"stop\" ]; then\n    exit 0\n  fi\ndone\n",
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&fake_java).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_java, perms).unwrap();
+
+        let make_ready_instance = |name: &str| {
+            let created = create_server_instance_in_dir(
+                &base,
+                CreateServerInstanceInput {
+                    name: name.to_string(),
+                    minecraft_version: "1.21.11".to_string(),
+                    server_software: ServerSoftwareKind::Papermc,
+                    paper_build_id: Some(133),
+                    selected_java_id: Some("fake_java".to_string()),
+                    selected_java_path: Some(fake_java.to_string_lossy().to_string()),
+                    selected_java_major: Some(21),
+                    memory_min_mb: 1024,
+                    memory_max_mb: 2048,
+                },
+            )
+            .unwrap();
+            let inst_dir = PathBuf::from(&created.instance.instance_directory);
+            let server_dir = PathBuf::from(&created.instance.server_directory);
+            let jar_path = server_dir.join("paper-1.21.11-133.jar");
+            let sha = write_minimal_valid_jar(&jar_path);
+            let mut st = ServerLifecycleStateFile::new_empty();
+            st.installed_jar_name = Some("paper-1.21.11-133.jar".to_string());
+            st.installed_paper_version = Some("1.21.11".to_string());
+            st.installed_paper_build_id = Some(133);
+            st.installed_jar_sha256 = Some(sha);
+            st.installed_jar_size_bytes = Some(fs::metadata(&jar_path).unwrap().len());
+            st.eula_accepted_at_epoch_ms = Some(current_epoch_ms());
+            st.server_initialized_at_epoch_ms = Some(current_epoch_ms());
+            write_server_state_file(&inst_dir, &st).unwrap();
+            fs::write(server_dir.join("eula.txt"), "eula=true\n").unwrap();
+            ensure_baseline_server_properties(&server_dir).unwrap();
+            (created.instance.instance_id, created.instance.updated_at_epoch_ms)
+        };
+
+        let (id_a, updated_a) = make_ready_instance("Alpha");
+        let (id_b, _) = make_ready_instance("Beta");
+
+        let pm = ServerProcessManager::default();
+        let dm = ServerDownloadManager::default();
+
+        pm.start_server_instance(&base, &id_a, Some(21), &dm).unwrap();
+        thread::sleep(Duration::from_millis(200));
+
+        // Instance B must remain unaffected while Instance A is running.
+        let snap_b =
+            get_instance_lifecycle_snapshot_in_dir(&base, &id_b, Some(21), &pm, Some(&dm)).unwrap();
+        assert!(!snap_b.process_running);
+        assert_eq!(snap_b.readiness_state, ServerReadinessState::NotRunning);
+
+        // Save updated Stage 09 memory settings for running Instance A -> restart_required = true.
+        crate::startup_config::save_instance_startup_config_in_dir(
+            &base,
+            crate::startup_config::SaveInstanceStartupConfigInput {
+                instance_id: id_a.clone(),
+                memory_min_mb: 1536,
+                memory_max_mb: 3072,
+                startup_preset: StartupPreset::Balanced,
+                jvm_args: Vec::new(),
+                expected_updated_at_epoch_ms: updated_a,
+                user_confirmed: true,
+            },
+            &pm,
+        )
+        .unwrap();
+
+        let snap_a =
+            get_instance_lifecycle_snapshot_in_dir(&base, &id_a, Some(21), &pm, Some(&dm)).unwrap();
+        assert!(snap_a.process_running);
+        assert_eq!(snap_a.readiness_state, ServerReadinessState::Ready);
+        assert!(snap_a.restart_required);
+        assert!(snap_a
+            .restart_required_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("1024 MB -> 1536 MB"));
+
+        pm.shutdown_all_on_exit();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stage10_1_cloning_and_dropping_process_manager_handle_does_not_trigger_shutdown() {
+        let pm = ServerProcessManager::default();
+        let entry_id = "inst_195a_001_0091".to_string();
+        {
+            let mut guard = pm.inner.lock().unwrap();
+            guard.processes.insert(
+                entry_id.clone(),
+                ManagedProcessEntry {
+                    run_id: 77,
+                    instance_id: entry_id.clone(),
+                    status: InstanceLifecycleState::Running,
+                    readiness_state: ServerReadinessState::Ready,
+                    readiness_timed_out: false,
+                    ready_at_epoch_ms: Some(current_epoch_ms()),
+                    unexpected_exit: false,
+                    pid: Some(12345),
+                    started_at_epoch_ms: current_epoch_ms(),
+                    launched_at_instant: Instant::now(),
+                    stop_requested_at: None,
+                    stop_timed_out: false,
+                    force_killed: false,
+                    intentional_shutdown: false,
+                    reaped_by_shutdown: false,
+                    last_exit_code: None,
+                    last_error: None,
+                    launched_memory_min_mb: 1024,
+                    launched_memory_max_mb: 2048,
+                    launched_startup_preset: StartupPreset::Conservative,
+                    launched_jvm_args: Vec::new(),
+                    effective_launch_args: Vec::new(),
+                    launch_java_preflight: JavaPreflightReport {
+                        valid: true,
+                        compatible: true,
+                        required_minimum_java: Some(21),
+                        documented_recommended_java: Some(21),
+                        selected_java_major: Some(21),
+                        selected_java_path: Some("java".to_string()),
+                        detected_actual_major: Some(21),
+                        summary: "ok".to_string(),
+                        guidance: None,
+                    },
+                    launch_jar_name: "paper.jar".to_string(),
+                    child: Arc::new(Mutex::new(None)),
+                    stdin: Arc::new(Mutex::new(None)),
+                    console: VecDeque::new(),
+                    next_seq: 0,
+                },
+            );
+        }
+
+        // Simulate spawn_blocking command cloning and dropping ServerProcessManager repeatedly.
+        for _ in 0..5 {
+            let cloned = pm.clone();
+            assert!(cloned.is_instance_active(&entry_id));
+            drop(cloned);
+        }
+
+        // Original handle must NOT be in shutting_down mode and active entry must remain untouched.
+        let guard = pm.inner.lock().unwrap();
+        assert!(!guard.shutting_down);
+        let entry = guard.processes.get(&entry_id).unwrap();
+        assert_eq!(entry.status, InstanceLifecycleState::Running);
+        assert_eq!(entry.readiness_state, ServerReadinessState::Ready);
+        assert!(!entry.intentional_shutdown);
+    }
+
+    #[test]
+    fn stage10_1_stale_run_id_updates_are_rejected_and_late_readiness_after_timeout_succeeds() {
+        let pm = ServerProcessManager::default();
+        let entry_id = "inst_195a_001_0092".to_string();
+        {
+            let mut guard = pm.inner.lock().unwrap();
+            guard.processes.insert(
+                entry_id.clone(),
+                ManagedProcessEntry {
+                    run_id: 200,
+                    instance_id: entry_id.clone(),
+                    status: InstanceLifecycleState::Starting,
+                    readiness_state: ServerReadinessState::UnknownTimedOut,
+                    readiness_timed_out: true,
+                    ready_at_epoch_ms: None,
+                    unexpected_exit: false,
+                    pid: Some(54321),
+                    started_at_epoch_ms: current_epoch_ms(),
+                    launched_at_instant: Instant::now(),
+                    stop_requested_at: None,
+                    stop_timed_out: false,
+                    force_killed: false,
+                    intentional_shutdown: false,
+                    reaped_by_shutdown: false,
+                    last_exit_code: None,
+                    last_error: None,
+                    launched_memory_min_mb: 1024,
+                    launched_memory_max_mb: 2048,
+                    launched_startup_preset: StartupPreset::Conservative,
+                    launched_jvm_args: Vec::new(),
+                    effective_launch_args: Vec::new(),
+                    launch_java_preflight: JavaPreflightReport {
+                        valid: true,
+                        compatible: true,
+                        required_minimum_java: Some(21),
+                        documented_recommended_java: Some(21),
+                        selected_java_major: Some(21),
+                        selected_java_path: Some("java".to_string()),
+                        detected_actual_major: Some(21),
+                        summary: "ok".to_string(),
+                        guidance: None,
+                    },
+                    launch_jar_name: "paper.jar".to_string(),
+                    child: Arc::new(Mutex::new(None)),
+                    stdin: Arc::new(Mutex::new(None)),
+                    console: VecDeque::new(),
+                    next_seq: 0,
+                },
+            );
+        }
+
+        // Stale run_id (199) cannot append console lines or trigger readiness on run 200.
+        let stale_transition = ServerProcessManager::push_console_line_with_truncation(
+            &pm.inner,
+            &entry_id,
+            ConsoleStreamKind::Stdout,
+            "[12:00:00 INFO]: Done (1.0s)! For help, type \"help\"",
+            false,
+            Some(199),
+        );
+        assert!(!stale_transition);
+        {
+            let guard = pm.inner.lock().unwrap();
+            let entry = guard.processes.get(&entry_id).unwrap();
+            assert_eq!(entry.console.len(), 0);
+            assert_eq!(entry.status, InstanceLifecycleState::Starting);
+            assert_eq!(entry.readiness_state, ServerReadinessState::UnknownTimedOut);
+        }
+
+        // Late valid readiness line for matching run_id (200) transitions UnknownTimedOut -> Ready atomically.
+        let valid_transition = ServerProcessManager::push_console_line_with_truncation(
+            &pm.inner,
+            &entry_id,
+            ConsoleStreamKind::Stdout,
+            "[12:02:10 INFO]: Done (130.4s)! For help, type \"help\"",
+            false,
+            Some(200),
+        );
+        assert!(valid_transition);
+        let guard = pm.inner.lock().unwrap();
+        let entry = guard.processes.get(&entry_id).unwrap();
+        assert_eq!(entry.console.len(), 1);
+        assert_eq!(entry.status, InstanceLifecycleState::Running);
+        assert_eq!(entry.readiness_state, ServerReadinessState::Ready);
+        assert!(!entry.readiness_timed_out);
+        assert!(entry.ready_at_epoch_ms.is_some());
     }
 }

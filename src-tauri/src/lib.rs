@@ -8,8 +8,10 @@ mod papermc;
 mod prerequisites;
 mod profile_storage;
 mod readiness;
+mod server_config;
 mod server_instances;
 mod server_lifecycle;
+mod startup_config;
 
 use java_installer::JavaInstallManager;
 use papermc::PaperCacheState;
@@ -56,7 +58,13 @@ pub fn run() {
             commands::start_server_instance,
             commands::stop_server_instance,
             commands::force_stop_server_instance,
-            commands::get_instance_console_output
+            commands::get_instance_console_output,
+            commands::load_server_properties,
+            commands::save_server_properties,
+            commands::list_server_config_backups,
+            commands::restore_server_properties_backup,
+            commands::get_instance_startup_config,
+            commands::save_instance_startup_config
         ])
         .build(tauri::generate_context!())
         .expect("error while building SHADOW MC HOST application");

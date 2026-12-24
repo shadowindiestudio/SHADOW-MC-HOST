@@ -1614,37 +1614,14 @@ async fn run_install_job(
 
     match verify_result {
         Ok(Ok((installed, scan_report))) => {
-            let cancelled_at_commit = {
-                let mut guard = inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let is_cancelled = cancel_flag.load(Ordering::Acquire);
-                if let Some(active) = guard.current_job.as_mut() {
-                    if active.status.operation_id == operation_id {
-                        if is_cancelled {
-                            active.status.phase = JavaInstallPhase::Cancelled;
-                            active.status.message =
-                                "Java installation cancelled during runtime verification and temporary files were removed."
-                                    .to_string();
-                            active.status.verified_installation = None;
-                            active.status.updated_scan_report = None;
-                            active.status.error_detail = None;
-                        } else {
-                            active.status.phase = JavaInstallPhase::CompletedVerified;
-                            active.status.message = format!(
-                                "Java {} ({}) installed and verified successfully.",
-                                installed.major_version.unwrap_or(plan.major_version),
-                                installed.raw_version.as_deref().unwrap_or("verified")
-                            );
-                            active.status.verified_installation = Some(installed);
-                            active.status.updated_scan_report = Some(scan_report);
-                            active.status.error_detail = None;
-                        }
-                        active.status.updated_at_epoch_ms = current_epoch_ms();
-                    }
-                }
-                is_cancelled
-            };
+            let cancelled_at_commit = commit_verified_install_outcome(
+                &inner,
+                &operation_id,
+                plan.major_version,
+                &cancel_flag,
+                installed,
+                scan_report,
+            );
             if cancelled_at_commit
                 && dest_dir.parent() == Some(managed_java_root.as_path())
                 && validate_directory_chain_no_symlinks(&dest_dir).is_ok()
@@ -1678,6 +1655,45 @@ async fn run_install_job(
             });
         }
     }
+}
+
+fn commit_verified_install_outcome(
+    inner: &Arc<Mutex<ManagerInner>>,
+    operation_id: &str,
+    fallback_major: u32,
+    cancel_flag: &AtomicBool,
+    installed: JavaInstallation,
+    scan_report: JavaScanReport,
+) -> bool {
+    let mut guard = inner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let is_cancelled = cancel_flag.load(Ordering::Acquire);
+    if let Some(active) = guard.current_job.as_mut() {
+        if active.status.operation_id == operation_id {
+            if is_cancelled {
+                active.status.phase = JavaInstallPhase::Cancelled;
+                active.status.message =
+                    "Java installation cancelled during runtime verification and temporary files were removed."
+                        .to_string();
+                active.status.verified_installation = None;
+                active.status.updated_scan_report = None;
+                active.status.error_detail = None;
+            } else {
+                active.status.phase = JavaInstallPhase::CompletedVerified;
+                active.status.message = format!(
+                    "Java {} ({}) installed and verified successfully.",
+                    installed.major_version.unwrap_or(fallback_major),
+                    installed.raw_version.as_deref().unwrap_or("verified")
+                );
+                active.status.verified_installation = Some(installed);
+                active.status.updated_scan_report = Some(scan_report);
+                active.status.error_detail = None;
+            }
+            active.status.updated_at_epoch_ms = current_epoch_ms();
+        }
+    }
+    is_cancelled
 }
 
 async fn stream_download_to_temp(
@@ -2103,7 +2119,7 @@ mod tests {
                     vendor: Some("Eclipse Adoptium".to_string()),
                     runtime_name: Some("OpenJDK".to_string()),
                     architecture: Some("64-bit".to_string()),
-                    compatibility_status: crate::java_detection::JavaCompatibilityStatus::PendingTargetVersion,
+                    compatibility_status: crate::java_detection::PaperCompatibilityStatus::PendingTargetVersion,
                     compatibility_note: "ok".to_string(),
                     diagnostic_message: None,
                 }
@@ -2208,5 +2224,144 @@ mod tests {
         assert!(extract_zip_safely(&unicode_zip, &base.join("s3"), &cancel).is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn commit_window_respects_cancellation_arriving_before_lock_acquisition() {
+        let dummy_install = JavaInstallation {
+            id: "managed-21".to_string(),
+            executable_path: "C:\\shadow\\java\\21\\bin\\java.exe".to_string(),
+            discovery_sources: vec!["SHADOW MC HOST managed runtime".to_string()],
+            validation_status: crate::java_detection::JavaValidationStatus::DetectedValid,
+            raw_version: Some("21.0.5".to_string()),
+            major_version: Some(21),
+            vendor: Some("Eclipse Adoptium".to_string()),
+            runtime_name: Some("OpenJDK".to_string()),
+            architecture: Some("64-bit".to_string()),
+            compatibility_status: crate::java_detection::PaperCompatibilityStatus::PendingTargetVersion,
+            compatibility_note: "Compatibility will be checked against selected PaperMC version."
+                .to_string(),
+            diagnostic_message: None,
+        };
+        let dummy_report = JavaScanReport {
+            scanned_at_epoch_ms: 0,
+            host_os: "windows".to_string(),
+            checked_locations: vec![],
+            installations: vec![dummy_install.clone()],
+        };
+
+        let make_job = |op_id: &str, cancel: Arc<AtomicBool>| ActiveOperationRecord {
+            status: JavaInstallJobStatus {
+                operation_id: op_id.to_string(),
+                plan_id: "plan-21".to_string(),
+                major_version: 21,
+                phase: JavaInstallPhase::VerifyingRuntime,
+                bytes_downloaded: 100,
+                total_bytes: Some(100),
+                message: "Verifying".to_string(),
+                destination_directory: "C:\\shadow\\java\\21".to_string(),
+                verified_installation: None,
+                updated_scan_report: None,
+                error_detail: None,
+                updated_at_epoch_ms: 0,
+            },
+            cancel_flag: cancel,
+        };
+
+        // Case 1: Cancelled just before commit acquires inner.lock() (simulated via held lock + barrier).
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let inner = Arc::new(Mutex::new(ManagerInner {
+            current_job: Some(make_job("op-cancel", Arc::clone(&cancel_flag))),
+            ..ManagerInner::default()
+        }));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+
+        let inner_worker = Arc::clone(&inner);
+        let cancel_worker = Arc::clone(&cancel_flag);
+        let barrier_worker = Arc::clone(&barrier);
+        let inst_worker = dummy_install.clone();
+        let report_worker = dummy_report.clone();
+
+        let held = inner.lock().unwrap();
+        let worker = std::thread::spawn(move || {
+            barrier_worker.wait();
+            commit_verified_install_outcome(
+                &inner_worker,
+                "op-cancel",
+                21,
+                &cancel_worker,
+                inst_worker,
+                report_worker,
+            )
+        });
+        barrier.wait();
+        cancel_flag.store(true, Ordering::Release);
+        drop(held);
+
+        let cancelled = worker.join().expect("worker joined");
+        assert!(cancelled);
+        let status = inner
+            .lock()
+            .unwrap()
+            .current_job
+            .as_ref()
+            .unwrap()
+            .status
+            .clone();
+        assert_eq!(status.phase, JavaInstallPhase::Cancelled);
+        assert!(status.verified_installation.is_none());
+        assert!(status.updated_scan_report.is_none());
+
+        // Case 2: Not cancelled commits CompletedVerified cleanly.
+        let ok_flag = Arc::new(AtomicBool::new(false));
+        let ok_inner = Arc::new(Mutex::new(ManagerInner {
+            current_job: Some(make_job("op-ok", Arc::clone(&ok_flag))),
+            ..ManagerInner::default()
+        }));
+        let ok_cancelled = commit_verified_install_outcome(
+            &ok_inner,
+            "op-ok",
+            21,
+            &ok_flag,
+            dummy_install.clone(),
+            dummy_report.clone(),
+        );
+        assert!(!ok_cancelled);
+        let ok_status = ok_inner
+            .lock()
+            .unwrap()
+            .current_job
+            .as_ref()
+            .unwrap()
+            .status
+            .clone();
+        assert_eq!(ok_status.phase, JavaInstallPhase::CompletedVerified);
+        assert!(ok_status.verified_installation.is_some());
+
+        // Case 3: Stale operation_id does not overwrite a newer active operation.
+        let stale_flag = Arc::new(AtomicBool::new(false));
+        let stale_inner = Arc::new(Mutex::new(ManagerInner {
+            current_job: Some(make_job("op-newer", Arc::clone(&stale_flag))),
+            ..ManagerInner::default()
+        }));
+        let _ = commit_verified_install_outcome(
+            &stale_inner,
+            "op-older",
+            21,
+            &stale_flag,
+            dummy_install,
+            dummy_report,
+        );
+        let preserved = stale_inner
+            .lock()
+            .unwrap()
+            .current_job
+            .as_ref()
+            .unwrap()
+            .status
+            .clone();
+        assert_eq!(preserved.operation_id, "op-newer");
+        assert_eq!(preserved.phase, JavaInstallPhase::VerifyingRuntime);
+        assert!(preserved.verified_installation.is_none());
     }
 }

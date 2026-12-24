@@ -22,14 +22,18 @@ import {
   forceStopServerInstance,
   initializeServerInstance,
   isTauriRuntime,
+  listServerConfigBackups,
   listServerInstances,
   loadOnboardingProfileState,
+  loadServerPropertiesConfig,
   openInstanceFolder,
   parseTauriCommandError,
   resetCorruptedProfile,
   resetJavaInstallState,
   resetPreviewInstancesSession,
+  restoreServerPropertiesBackup,
   saveOnboardingDraft,
+  saveServerPropertiesConfig,
   scanJavaInstallations,
   startManagedJavaInstall,
   startPaperMcServerDownload,
@@ -1438,4 +1442,337 @@ test('Stage 07: lifecycle bridge guards EULA and Force Stop consent, stays hones
   assert.equal(consoleOut.report?.lines.length, 1);
   assert.equal(consoleOut.error, null);
 });
+
+test('Stage 08: server.properties bridge guards consent/validation, stays honest in preview, and validates IPC payloads', async () => {
+  const backupId = 'server.properties.backup.1734000000000_1234_0001.properties';
+  const backup = { backupId, createdAtEpochMs: 1734000000000, sizeBytes: 120 };
+  const sampleConfigSnap = {
+    instanceId: 'inst_195a_001_0001',
+    instanceName: 'Survival World',
+    status: 'present',
+    serverRunning: true,
+    restartRequiredNotice: 'Restart required.',
+    properties: [
+      { key: 'motd', value: 'Hello', lineNumber: 1, known: true, duplicateCount: 1 },
+      { key: 'server-port', value: '25565', lineNumber: 2, known: true, duplicateCount: 1 },
+    ],
+    duplicateKeys: [],
+    malformedLines: [],
+    rawLineCount: 2,
+    fileSizeBytes: 34,
+    fileSha256: 'c'.repeat(64),
+    lastModifiedEpochMs: 1734000000000,
+    backups: [backup],
+    loadedAtEpochMs: 1734000001000,
+  };
+
+  // Honest browser preview
+  const previewLoad = await loadServerPropertiesConfig('inst_195a_001_0001', {
+    isTauri: () => false,
+    invokeCmd: async () => {
+      throw new Error('Should not invoke IPC in preview');
+    },
+  });
+  assert.equal(previewLoad.mode, 'browser-preview');
+  assert.equal(previewLoad.snapshot, null);
+
+  const previewSave = await saveServerPropertiesConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      updates: [{ key: 'motd', value: 'Updated' }],
+      expectedFileSha256: null,
+      userConfirmed: true,
+    },
+    {
+      isTauri: () => false,
+      invokeCmd: async () => {
+        throw new Error('Should not invoke IPC in preview');
+      },
+    },
+  );
+  assert.equal(previewSave.error?.code, 'DESKTOP_RUNTIME_REQUIRED');
+
+  // Guards unconfirmed save, invalid update, and invalid backupId before IPC
+  const unconfirmedSave = await saveServerPropertiesConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      updates: [{ key: 'motd', value: 'Updated' }],
+      expectedFileSha256: sampleConfigSnap.fileSha256,
+      userConfirmed: false,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(unconfirmedSave.error?.code, 'INVALID_INPUT');
+
+  const injectionSave = await saveServerPropertiesConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      updates: [{ key: 'motd', value: 'Bad\nonline-mode=false' }],
+      expectedFileSha256: sampleConfigSnap.fileSha256,
+      userConfirmed: true,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(injectionSave.error?.code, 'INVALID_INPUT');
+
+  const traversalRestore = await restoreServerPropertiesBackup(
+    {
+      instanceId: 'inst_195a_001_0001',
+      backupId: '../server.properties',
+      userConfirmed: true,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(traversalRestore.error?.code, 'INVALID_INPUT');
+
+  // Valid desktop IPC round trips
+  const loaded = await loadServerPropertiesConfig('inst_195a_001_0001', {
+    isTauri: () => true,
+    invokeCmd: async (cmd, args) => {
+      assert.equal(cmd, 'load_server_properties');
+      assert.deepEqual(args, { input: { instanceId: 'inst_195a_001_0001' } });
+      return sampleConfigSnap;
+    },
+  });
+  assert.equal(loaded.snapshot?.status, 'present');
+  assert.equal(loaded.snapshot?.serverRunning, true);
+
+  const saved = await saveServerPropertiesConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      updates: [{ key: 'motd', value: 'Updated MOTD' }],
+      expectedFileSha256: sampleConfigSnap.fileSha256,
+      userConfirmed: true,
+    },
+    {
+      isTauri: () => true,
+      invokeCmd: async (cmd) => {
+        assert.equal(cmd, 'save_server_properties');
+        return {
+          snapshot: sampleConfigSnap,
+          backupCreated: backup,
+          changedKeys: ['motd'],
+          restartRequired: true,
+          summary: 'Saved 1 change(s).',
+        };
+      },
+    },
+  );
+  assert.equal(saved.result?.backupCreated?.backupId, backupId);
+  assert.equal(saved.result?.restartRequired, true);
+
+  const backups = await listServerConfigBackups('inst_195a_001_0001', {
+    isTauri: () => true,
+    invokeCmd: async (cmd) => {
+      assert.equal(cmd, 'list_server_config_backups');
+      return [backup];
+    },
+  });
+  assert.equal(backups.backups.length, 1);
+
+  const badHashRestore = await restoreServerPropertiesBackup(
+    {
+      instanceId: 'inst_195a_001_0001',
+      backupId,
+      expectedFileSha256: 'short-invalid-hash',
+      userConfirmed: true,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(badHashRestore.error?.code, 'INVALID_INPUT');
+
+  const restored = await restoreServerPropertiesBackup(
+    {
+      instanceId: 'inst_195a_001_0001',
+      backupId,
+      expectedFileSha256: sampleConfigSnap.fileSha256,
+      userConfirmed: true,
+    },
+    {
+      isTauri: () => true,
+      invokeCmd: async (cmd, args) => {
+        assert.equal(cmd, 'restore_server_properties_backup');
+        assert.deepEqual(args, {
+          input: {
+            instanceId: 'inst_195a_001_0001',
+            backupId,
+            expectedFileSha256: sampleConfigSnap.fileSha256,
+            userConfirmed: true,
+          },
+        });
+        return {
+          snapshot: sampleConfigSnap,
+          preRestoreBackup: backup,
+          restoredBackupId: backupId,
+          restartRequired: true,
+          summary: 'Restored backup.',
+        };
+      },
+    },
+  );
+  assert.equal(restored.result?.restoredBackupId, backupId);
+});
+
+test('Stage 09 startup config IPC helpers validate inputs, stay honest in preview, and round-trip cleanly', async () => {
+  const {
+    getInstanceStartupConfig,
+    saveInstanceStartupConfig,
+  } = await import('./tauriBridge');
+  const {
+    BALANCED_PRESET_FLAGS,
+    DEFAULT_PRESET_DESCRIPTORS,
+  } = await import('./startupConfig');
+
+  const previewLoad = await getInstanceStartupConfig('inst_195a_001_0001');
+  assert.equal(previewLoad.mode, 'browser-preview');
+  assert.equal(previewLoad.snapshot, null);
+  assert.equal(previewLoad.error, null);
+
+  const previewSave = await saveInstanceStartupConfig({
+    instanceId: 'inst_195a_001_0001',
+    memoryMinMb: 1024,
+    memoryMaxMb: 2048,
+    startupPreset: 'balanced',
+    jvmArgs: [],
+    expectedUpdatedAtEpochMs: 1734000000000,
+    userConfirmed: true,
+  });
+  assert.equal(previewSave.error?.code, 'DESKTOP_RUNTIME_REQUIRED');
+
+  const unconfirmed = await saveInstanceStartupConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      memoryMinMb: 1024,
+      memoryMaxMb: 2048,
+      startupPreset: 'balanced',
+      jvmArgs: [],
+      expectedUpdatedAtEpochMs: 1734000000000,
+      userConfirmed: false,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(unconfirmed.error?.code, 'INVALID_INPUT');
+
+  const badArgs = await saveInstanceStartupConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      memoryMinMb: 1024,
+      memoryMaxMb: 2048,
+      startupPreset: 'custom',
+      jvmArgs: ['-javaagent:evil.jar'],
+      expectedUpdatedAtEpochMs: 1734000000000,
+      userConfirmed: true,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(badArgs.error?.code, 'INVALID_INPUT');
+
+  const badTs = await saveInstanceStartupConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      memoryMinMb: 1024,
+      memoryMaxMb: 2048,
+      startupPreset: 'conservative',
+      jvmArgs: [],
+      expectedUpdatedAtEpochMs: -5,
+      userConfirmed: true,
+    },
+    { isTauri: () => true, invokeCmd: async () => ({}) },
+  );
+  assert.equal(badTs.error?.code, 'INVALID_INPUT');
+
+  const sampleRecord = {
+    schemaVersion: 1,
+    instanceId: 'inst_195a_001_0001',
+    name: 'Startup Realm',
+    minecraftVersion: '1.21.4',
+    serverSoftware: 'papermc',
+    paperBuildId: 120,
+    selectedJavaId: null,
+    selectedJavaPath: null,
+    selectedJavaMajor: null,
+    memoryMinMb: 2048,
+    memoryMaxMb: 4096,
+    startupPreset: 'balanced',
+    jvmArgs: [],
+    lifecycleState: 'ready_to_start',
+    instanceDirectory: 'C:\\AppData\\instances\\inst_195a_001_0001',
+    serverDirectory: 'C:\\AppData\\instances\\inst_195a_001_0001\\server',
+    logsDirectory: 'C:\\AppData\\instances\\inst_195a_001_0001\\logs',
+    backupsDirectory: 'C:\\AppData\\instances\\inst_195a_001_0001\\backups',
+    createdAtEpochMs: 1734000000000,
+    updatedAtEpochMs: 1734000005000,
+  };
+  const sampleSnapshot = {
+    instanceId: sampleRecord.instanceId,
+    instanceName: sampleRecord.name,
+    memoryMinMb: 2048,
+    memoryMaxMb: 4096,
+    startupPreset: 'balanced',
+    jvmArgs: [],
+    effectiveJvmArgs: [...BALANCED_PRESET_FLAGS],
+    effectiveLaunchArgs: ['-Xms2048M', '-Xmx4096M', ...BALANCED_PRESET_FLAGS, '-jar', 'paper.jar', 'nogui'],
+    selectedJavaId: null,
+    selectedJavaPath: null,
+    selectedJavaMajor: null,
+    serverJarName: 'paper.jar',
+    serverRunning: true,
+    hostMemory: { totalMb: 16384, availableMb: 10240, source: 'Windows GlobalMemoryStatusEx' },
+    presets: DEFAULT_PRESET_DESCRIPTORS.map((p) => ({ ...p, flags: [...p.flags] })),
+    updatedAtEpochMs: 1734000005000,
+  };
+
+  const loaded = await getInstanceStartupConfig('inst_195a_001_0001', {
+    isTauri: () => true,
+    invokeCmd: async (cmd, args) => {
+      assert.equal(cmd, 'get_instance_startup_config');
+      assert.deepEqual(args, { input: { instanceId: 'inst_195a_001_0001' } });
+      return sampleSnapshot;
+    },
+  });
+  assert.equal(loaded.snapshot?.startupPreset, 'balanced');
+
+  const saved = await saveInstanceStartupConfig(
+    {
+      instanceId: 'inst_195a_001_0001',
+      memoryMinMb: 2048,
+      memoryMaxMb: 4096,
+      startupPreset: 'balanced',
+      jvmArgs: [],
+      expectedUpdatedAtEpochMs: 1734000000000,
+      userConfirmed: true,
+    },
+    {
+      isTauri: () => true,
+      invokeCmd: async (cmd, args) => {
+        assert.equal(cmd, 'save_instance_startup_config');
+        assert.deepEqual(args, {
+          input: {
+            instanceId: 'inst_195a_001_0001',
+            memoryMinMb: 2048,
+            memoryMaxMb: 4096,
+            startupPreset: 'balanced',
+            jvmArgs: [],
+            expectedUpdatedAtEpochMs: 1734000000000,
+            userConfirmed: true,
+          },
+        });
+        return {
+          snapshot: sampleSnapshot,
+          instance: sampleRecord,
+          report: {
+            instancesRoot: 'C:\\AppData\\instances',
+            instances: [sampleRecord],
+            corruptedEntries: [],
+          },
+          restartRequired: true,
+          summary: 'Startup settings saved. Restart the running server for changes to take effect.',
+        };
+      },
+    },
+  );
+  assert.equal(saved.result?.restartRequired, true);
+  assert.equal(saved.result?.instance.memoryMaxMb, 4096);
+});
+
 

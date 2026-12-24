@@ -63,6 +63,27 @@ import {
   validateServerInstanceMutationResult,
   validateServerInstancesListReport,
 } from './instances';
+import {
+  InstanceStartupConfigSnapshot,
+  SaveInstanceStartupConfigPayload,
+  SaveInstanceStartupConfigResult,
+  validateInstanceStartupConfigSnapshot,
+  validateSaveInstanceStartupConfigResult,
+  validateStartupConfigDraft,
+} from './startupConfig';
+import {
+  ConfigBackupEntry,
+  PropertyUpdateItem,
+  RestoreServerPropertiesResult,
+  SaveServerPropertiesResult,
+  ServerPropertiesSnapshot,
+  isValidBackupId,
+  validateConfigBackupEntry,
+  validatePropertyDraft,
+  validateRestoreServerPropertiesResult,
+  validateSaveServerPropertiesResult,
+  validateServerPropertiesSnapshot,
+} from './serverConfig';
 
 export interface AppFoundationInfo {
   appName: string;
@@ -78,8 +99,10 @@ export interface CommandError {
   message: string;
 }
 
+export type RuntimeMode = 'tauri-desktop' | 'browser-preview';
+
 export interface RuntimeBridgeState {
-  mode: 'tauri-desktop' | 'browser-preview';
+  mode: RuntimeMode;
   connected: boolean;
   loading: boolean;
   info: AppFoundationInfo | null;
@@ -2845,6 +2868,528 @@ export async function fetchInstanceConsoleOutput(
       mode: 'tauri-desktop',
       loading: false,
       report: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export interface ServerConfigLoadState {
+  mode: RuntimeMode;
+  loading: boolean;
+  snapshot: ServerPropertiesSnapshot | null;
+  error: CommandError | null;
+}
+
+export interface ServerConfigSaveState {
+  mode: RuntimeMode;
+  result: SaveServerPropertiesResult | null;
+  error: CommandError | null;
+}
+
+export interface ServerConfigRestoreState {
+  mode: RuntimeMode;
+  result: RestoreServerPropertiesResult | null;
+  error: CommandError | null;
+}
+
+export interface ServerConfigBackupsState {
+  mode: RuntimeMode;
+  backups: ConfigBackupEntry[];
+  error: CommandError | null;
+}
+
+export async function loadServerPropertiesConfig(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ServerConfigLoadState> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('load_server_properties', {
+      input: { instanceId: instanceId.trim() },
+    });
+    const snapshot = validateServerPropertiesSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected server.properties payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function saveServerPropertiesConfig(
+  payload: {
+    instanceId: string;
+    updates: PropertyUpdateItem[];
+    expectedFileSha256: string | null;
+    userConfirmed: boolean;
+  },
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ServerConfigSaveState> {
+  const mode: RuntimeMode = adapter.isTauri() ? 'tauri-desktop' : 'browser-preview';
+
+  if (!payload.userConfirmed) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Explicit confirmation is required before saving server.properties.',
+      },
+    };
+  }
+  if (!isValidInstanceId(payload.instanceId)) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (payload.updates.length === 0) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'No property changes were provided to save.',
+      },
+    };
+  }
+  for (const item of payload.updates) {
+    const validationError = validatePropertyDraft(item.key, item.value);
+    if (validationError) {
+      return {
+        mode,
+        result: null,
+        error: {
+          code: 'INVALID_INPUT',
+          message: validationError,
+        },
+      };
+    }
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      result: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Editing and backing up local server.properties files requires the Windows Tauri desktop app.',
+      },
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('save_server_properties', {
+      input: {
+        instanceId: payload.instanceId.trim(),
+        updates: payload.updates.map((u) => ({ key: u.key, value: u.value })),
+        expectedFileSha256: payload.expectedFileSha256,
+        userConfirmed: true,
+      },
+    });
+    const result = validateSaveServerPropertiesResult(raw);
+    if (!result) {
+      return {
+        mode: 'tauri-desktop',
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected save result payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      result,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      result: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function listServerConfigBackups(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ServerConfigBackupsState> {
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode: adapter.isTauri() ? 'tauri-desktop' : 'browser-preview',
+      backups: [],
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      backups: [],
+      error: null,
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('list_server_config_backups', {
+      input: { instanceId: instanceId.trim() },
+    });
+    if (!Array.isArray(raw)) {
+      return {
+        mode: 'tauri-desktop',
+        backups: [],
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected backups list payload.',
+        },
+      };
+    }
+    const backups: ConfigBackupEntry[] = [];
+    for (const item of raw) {
+      const validated = validateConfigBackupEntry(item);
+      if (!validated) {
+        return {
+          mode: 'tauri-desktop',
+          backups: [],
+          error: {
+            code: 'INVALID_PAYLOAD',
+            message: 'Desktop backend returned an invalid backup entry.',
+          },
+        };
+      }
+      backups.push(validated);
+    }
+    return {
+      mode: 'tauri-desktop',
+      backups,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      backups: [],
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function restoreServerPropertiesBackup(
+  payload: {
+    instanceId: string;
+    backupId: string;
+    expectedFileSha256?: string | null;
+    userConfirmed: boolean;
+  },
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<ServerConfigRestoreState> {
+  const mode: RuntimeMode = adapter.isTauri() ? 'tauri-desktop' : 'browser-preview';
+
+  if (!payload.userConfirmed) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Explicit confirmation is required before restoring a backup.',
+      },
+    };
+  }
+  if (!isValidInstanceId(payload.instanceId)) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!isValidBackupId(payload.backupId)) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Selected backup identifier is invalid.',
+      },
+    };
+  }
+  const expectedFileSha256 = payload.expectedFileSha256 ?? null;
+  if (
+    expectedFileSha256 !== null &&
+    !/^[0-9a-fA-F]{64}$/.test(expectedFileSha256)
+  ) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Current server.properties fingerprint is invalid. Reload before restoring.',
+      },
+    };
+  }
+
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      result: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Restoring local server.properties backups requires the Windows Tauri desktop app.',
+      },
+    };
+  }
+
+  try {
+    const raw = await adapter.invokeCmd('restore_server_properties_backup', {
+      input: {
+        instanceId: payload.instanceId.trim(),
+        backupId: payload.backupId.trim(),
+        expectedFileSha256,
+        userConfirmed: true,
+      },
+    });
+    const result = validateRestoreServerPropertiesResult(raw);
+    if (!result) {
+      return {
+        mode: 'tauri-desktop',
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected restore result payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      result,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      result: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export interface StartupConfigLoadState {
+  mode: RuntimeMode;
+  loading: boolean;
+  snapshot: InstanceStartupConfigSnapshot | null;
+  error: CommandError | null;
+}
+
+export interface StartupConfigSaveState {
+  mode: RuntimeMode;
+  result: SaveInstanceStartupConfigResult | null;
+  error: CommandError | null;
+}
+
+export async function getInstanceStartupConfig(
+  instanceId: string,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<StartupConfigLoadState> {
+  const mode: RuntimeMode = adapter.isTauri() ? 'tauri-desktop' : 'browser-preview';
+  if (!isValidInstanceId(instanceId)) {
+    return {
+      mode,
+      loading: false,
+      snapshot: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('get_instance_startup_config', {
+      input: { instanceId: instanceId.trim() },
+    });
+    const snapshot = validateInstanceStartupConfigSnapshot(raw);
+    if (!snapshot) {
+      return {
+        mode: 'tauri-desktop',
+        loading: false,
+        snapshot: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected startup config payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      snapshot,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      loading: false,
+      snapshot: null,
+      error: parseTauriCommandError(err),
+    };
+  }
+}
+
+export async function saveInstanceStartupConfig(
+  payload: SaveInstanceStartupConfigPayload,
+  adapter: TauriBridgeAdapter = DEFAULT_ADAPTER,
+): Promise<StartupConfigSaveState> {
+  const mode: RuntimeMode = adapter.isTauri() ? 'tauri-desktop' : 'browser-preview';
+  if (!payload.userConfirmed) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Explicit confirmation is required before saving startup settings.',
+      },
+    };
+  }
+  if (!isValidInstanceId(payload.instanceId)) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Server instance identifier is invalid.',
+      },
+    };
+  }
+  const validationErr = validateStartupConfigDraft(
+    payload.memoryMinMb,
+    payload.memoryMaxMb,
+    payload.startupPreset,
+    payload.jvmArgs,
+  );
+  if (validationErr) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: validationErr,
+      },
+    };
+  }
+  if (
+    !Number.isInteger(payload.expectedUpdatedAtEpochMs) ||
+    payload.expectedUpdatedAtEpochMs < 0
+  ) {
+    return {
+      mode,
+      result: null,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'Startup settings timestamp is invalid. Reload before saving.',
+      },
+    };
+  }
+  if (!adapter.isTauri()) {
+    return {
+      mode: 'browser-preview',
+      result: null,
+      error: {
+        code: 'DESKTOP_RUNTIME_REQUIRED',
+        message:
+          'Saving per-instance startup settings requires the Windows Tauri desktop app.',
+      },
+    };
+  }
+  try {
+    const raw = await adapter.invokeCmd('save_instance_startup_config', {
+      input: {
+        instanceId: payload.instanceId.trim(),
+        memoryMinMb: payload.memoryMinMb,
+        memoryMaxMb: payload.memoryMaxMb,
+        startupPreset: payload.startupPreset,
+        jvmArgs: payload.jvmArgs.map((a) => a.trim()),
+        expectedUpdatedAtEpochMs: payload.expectedUpdatedAtEpochMs,
+        userConfirmed: true,
+      },
+    });
+    const result = validateSaveInstanceStartupConfigResult(raw);
+    if (!result) {
+      return {
+        mode: 'tauri-desktop',
+        result: null,
+        error: {
+          code: 'INVALID_PAYLOAD',
+          message: 'Desktop backend returned an unexpected startup save payload.',
+        },
+      };
+    }
+    return {
+      mode: 'tauri-desktop',
+      result,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      mode: 'tauri-desktop',
+      result: null,
       error: parseTauriCommandError(err),
     };
   }
