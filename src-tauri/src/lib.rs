@@ -5,6 +5,7 @@ mod java_compatibility;
 mod java_detection;
 mod java_installer;
 mod papermc;
+mod player_admin;
 mod prerequisites;
 mod profile_storage;
 mod readiness;
@@ -59,12 +60,21 @@ pub fn run() {
             commands::stop_server_instance,
             commands::force_stop_server_instance,
             commands::get_instance_console_output,
+            commands::send_server_command,
+            commands::list_instance_log_files,
+            commands::read_instance_log_file,
             commands::load_server_properties,
             commands::save_server_properties,
             commands::list_server_config_backups,
             commands::restore_server_properties_backup,
             commands::get_instance_startup_config,
-            commands::save_instance_startup_config
+            commands::save_instance_startup_config,
+            commands::get_player_admin_snapshot,
+            commands::query_online_players,
+            commands::manage_whitelist,
+            commands::manage_operator,
+            commands::kick_online_player,
+            commands::manage_player_ban
         ])
         .build(tauri::generate_context!())
         .expect("error while building SHADOW MC HOST application");

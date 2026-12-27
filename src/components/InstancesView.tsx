@@ -1072,6 +1072,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                         await onForceStopServer?.(id, confirmed);
                       }}
                       onRefreshConsole={(id) => onRefreshConsole?.(id)}
+                      onOpenConsole={() => onSelectSection('console')}
                       onScanJava={onScanJava}
                       onOpenJavaInstaller={onOpenJavaInstaller}
                     />

@@ -858,6 +858,15 @@ export interface ConsoleOutputReport {
   unexpectedExit?: boolean;
   lastExitCode: number | null;
   lastError: string | null;
+  runId?: number | null;
+  latestSeq?: number;
+  oldestSeq?: number | null;
+  truncatedCount?: number;
+  bufferCapacity?: number;
+  isIncremental?: boolean;
+  gapDetected?: boolean;
+  stdinAvailable?: boolean;
+  hasInMemoryBuffer?: boolean;
   lines: ConsoleLogLine[];
 }
 
@@ -1117,7 +1126,23 @@ export function validateConsoleOutputReport(
     (obj.readinessTimedOut !== undefined &&
       typeof obj.readinessTimedOut !== 'boolean') ||
     (obj.unexpectedExit !== undefined &&
-      typeof obj.unexpectedExit !== 'boolean')
+      typeof obj.unexpectedExit !== 'boolean') ||
+    (obj.runId !== undefined && !isPositiveIntOrNull(obj.runId)) ||
+    (obj.latestSeq !== undefined && !isNonNegativeInt(obj.latestSeq)) ||
+    (obj.oldestSeq !== undefined &&
+      obj.oldestSeq !== null &&
+      !isNonNegativeInt(obj.oldestSeq)) ||
+    (obj.truncatedCount !== undefined &&
+      !isNonNegativeInt(obj.truncatedCount)) ||
+    (obj.bufferCapacity !== undefined &&
+      !isNonNegativeInt(obj.bufferCapacity)) ||
+    (obj.isIncremental !== undefined &&
+      typeof obj.isIncremental !== 'boolean') ||
+    (obj.gapDetected !== undefined && typeof obj.gapDetected !== 'boolean') ||
+    (obj.stdinAvailable !== undefined &&
+      typeof obj.stdinAvailable !== 'boolean') ||
+    (obj.hasInMemoryBuffer !== undefined &&
+      typeof obj.hasInMemoryBuffer !== 'boolean')
   ) {
     return null;
   }
@@ -1144,6 +1169,20 @@ export function validateConsoleOutputReport(
     unexpectedExit: (obj.unexpectedExit as boolean | undefined) ?? false,
     lastExitCode: obj.lastExitCode,
     lastError: obj.lastError,
+    runId: (obj.runId as number | null | undefined) ?? null,
+    latestSeq:
+      (obj.latestSeq as number | undefined) ??
+      (lines.length > 0 ? lines[lines.length - 1].seq : 0),
+    oldestSeq:
+      (obj.oldestSeq as number | null | undefined) ??
+      (lines.length > 0 ? lines[0].seq : null),
+    truncatedCount: (obj.truncatedCount as number | undefined) ?? 0,
+    bufferCapacity: (obj.bufferCapacity as number | undefined) ?? 1000,
+    isIncremental: (obj.isIncremental as boolean | undefined) ?? false,
+    gapDetected: (obj.gapDetected as boolean | undefined) ?? false,
+    stdinAvailable: (obj.stdinAvailable as boolean | undefined) ?? false,
+    hasInMemoryBuffer:
+      (obj.hasInMemoryBuffer as boolean | undefined) ?? lines.length > 0,
     lines,
   };
 }

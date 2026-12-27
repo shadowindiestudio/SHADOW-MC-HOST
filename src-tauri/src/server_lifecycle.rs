@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,12 @@ pub const MAX_EULA_FILE_BYTES: u64 = 16 * 1024;
 pub const MAX_CONSOLE_LINES: usize = 1000;
 pub const MAX_CONSOLE_LINE_LEN: usize = 2000;
 pub const MAX_CONSOLE_LINE_BYTES: usize = 4 * 1024;
+pub const MAX_CONSOLE_COMMAND_LEN: usize = 512;
+pub const MAX_LOG_LIST_ENTRIES: usize = 200;
+pub const MAX_LOG_SCAN_ENTRIES: usize = 2000;
+pub const MAX_LOG_READ_BYTES: usize = 128 * 1024;
+pub const DEFAULT_LOG_READ_LINES: usize = 200;
+pub const MAX_LOG_READ_LINES: usize = 500;
 pub const DEFAULT_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DEFAULT_STARTUP_READINESS_TIMEOUT: Duration = Duration::from_secs(120);
 const SHUTDOWN_GRACEFUL_WAIT: Duration = Duration::from_secs(3);
@@ -207,7 +213,101 @@ pub struct ConsoleOutputReport {
     pub unexpected_exit: bool,
     pub last_exit_code: Option<i32>,
     pub last_error: Option<String>,
+    pub run_id: Option<u64>,
+    pub latest_seq: u64,
+    pub oldest_seq: Option<u64>,
+    pub truncated_count: u64,
+    pub buffer_capacity: usize,
+    pub is_incremental: bool,
+    pub gap_detected: bool,
+    pub stdin_available: bool,
+    pub has_in_memory_buffer: bool,
     pub lines: Vec<ConsoleLogLine>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetConsoleOutputInput {
+    pub instance_id: String,
+    #[serde(default)]
+    pub since_seq: Option<u64>,
+    #[serde(default)]
+    pub run_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendServerCommandInput {
+    pub instance_id: String,
+    pub command: String,
+    #[serde(default)]
+    pub expected_run_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendServerCommandResult {
+    pub instance_id: String,
+    pub run_id: u64,
+    pub command: String,
+    pub accepted_at_epoch_ms: u64,
+    pub bytes_written: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LogReadMode {
+    Tail,
+    Window,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLogFileEntry {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub modified_at_epoch_ms: u64,
+    pub compressed: bool,
+    pub readable: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLogFilesReport {
+    pub instance_id: String,
+    pub logs_dir_exists: bool,
+    pub truncated_list: bool,
+    pub files: Vec<InstanceLogFileEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadInstanceLogFileInput {
+    pub instance_id: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub offset_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_lines: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLogContentReport {
+    pub instance_id: String,
+    pub file_name: String,
+    pub file_size_bytes: u64,
+    pub modified_at_epoch_ms: u64,
+    pub start_byte_offset: u64,
+    pub end_byte_offset: u64,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub truncated_file: bool,
+    pub compressed: bool,
+    pub partial_line_at_end: bool,
+    pub read_mode: LogReadMode,
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1622,8 +1722,553 @@ struct ManagedProcessEntry {
     launch_jar_name: String,
     child: Arc<Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
+    accepting_stdin: Arc<AtomicBool>,
     console: VecDeque<ConsoleLogLine>,
     next_seq: u64,
+    console_truncated_count: u64,
+}
+
+fn is_unsafe_console_control_or_bidi(ch: char) -> bool {
+    let code = ch as u32;
+    if code < 0x20 {
+        return ch != '\t' && ch != '\x1b';
+    }
+    if code == 0x7f || (0x80..=0x9f).contains(&code) {
+        return true;
+    }
+    matches!(code, 0x202a..=0x202e | 0x2066..=0x2069)
+}
+
+/// Drops unsafe C0/C1/DEL control characters and bidi override characters while preserving
+/// printable Unicode, tabs, and ESC so ANSI formatting can be parsed safely on the frontend
+/// without leaking control garbage or visual spoofing characters.
+pub(crate) fn sanitize_console_control_chars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if !is_unsafe_console_control_or_bidi(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Validates a direct Minecraft console command before sending it to the managed child stdin pipe.
+/// Rejects NUL, embedded newlines, carriage returns, ASCII control characters, empty input,
+/// and commands exceeding `MAX_CONSOLE_COMMAND_LEN` bytes.
+pub(crate) fn validate_console_command(raw: &str) -> AppResult<String> {
+    if raw.contains('\0') {
+        return Err(AppError::InvalidInput(
+            "Command cannot contain NUL characters.".to_string(),
+        ));
+    }
+    if raw.contains('\n') || raw.contains('\r') {
+        return Err(AppError::InvalidInput(
+            "Command must be a single line without embedded newline characters.".to_string(),
+        ));
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(AppError::InvalidInput(
+            "Command cannot contain control characters.".to_string(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Enter a Minecraft server command before submitting.".to_string(),
+        ));
+    }
+    if trimmed.len() > MAX_CONSOLE_COMMAND_LEN {
+        return Err(AppError::InvalidInput(format!(
+            "Command exceeds the maximum allowed length of {MAX_CONSOLE_COMMAND_LEN} bytes."
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn send_command_to_stdin_pipe<W: Write>(
+    writer_slot: &mut Option<W>,
+    command: &str,
+) -> std::io::Result<usize> {
+    let Some(stdin) = writer_slot.as_mut() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "Server stdin pipe is closed or unavailable",
+        ));
+    };
+    let mut payload = Vec::with_capacity(command.len() + 1);
+    payload.extend_from_slice(command.as_bytes());
+    payload.push(b'\n');
+    stdin.write_all(&payload)?;
+    stdin.flush()?;
+    Ok(payload.len())
+}
+
+fn is_windows_reserved_device_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Validates that a requested historical log filename is a single plain filename inside `logs/`
+/// ending in `.log` or `.log.gz` (no slashes, traversal segments, drive prefixes, leading/trailing
+/// whitespace, Windows reserved device stems, trailing dot/space on stem, or control chars).
+pub(crate) fn validate_log_file_name(raw: &str) -> AppResult<String> {
+    if raw.is_empty() || raw.len() > 128 {
+        return Err(AppError::InvalidInput(
+            "Log file name is invalid or too long.".to_string(),
+        ));
+    }
+    if raw != raw.trim() {
+        return Err(AppError::InvalidInput(
+            "Log file name cannot contain leading or trailing whitespace.".to_string(),
+        ));
+    }
+    if raw == "." || raw == ".." {
+        return Err(AppError::InvalidInput(
+            "Log file name cannot be a directory reference.".to_string(),
+        ));
+    }
+    if raw.chars().any(|c| {
+        c == '\0'
+            || c.is_control()
+            || is_unsafe_console_control_or_bidi(c)
+            || c == '/'
+            || c == '\\'
+            || c == ':'
+    }) {
+        return Err(AppError::InvalidInput(
+            "Log file name contains forbidden path characters.".to_string(),
+        ));
+    }
+    let mut comps = Path::new(raw).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => {
+            return Err(AppError::InvalidInput(
+                "Log file name must refer to a single file inside the logs directory.".to_string(),
+            ));
+        }
+    }
+    let stem = if let Some(s) = raw.strip_suffix(".log.gz") {
+        s
+    } else if let Some(s) = raw.strip_suffix(".log") {
+        s
+    } else {
+        return Err(AppError::InvalidInput(
+            "Only .log and .log.gz files inside the instance logs directory are accessible."
+                .to_string(),
+        ));
+    };
+    if stem.is_empty() || stem.ends_with('.') || stem.ends_with(' ') {
+        return Err(AppError::InvalidInput(
+            "Log file name stem is invalid.".to_string(),
+        ));
+    }
+    let base_stem = stem.split('.').next().unwrap_or(stem);
+    if is_windows_reserved_device_stem(base_stem) {
+        return Err(AppError::InvalidInput(
+            "Log file name cannot use a reserved Windows device name.".to_string(),
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn metadata_modified_epoch_ms(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub fn list_instance_log_files_in_dir(
+    base_data_dir: &Path,
+    instance_id: &str,
+) -> AppResult<InstanceLogFilesReport> {
+    let valid_id = validate_instance_id(instance_id)?;
+    let root = resolve_instances_root(base_data_dir);
+    let dir = resolve_managed_instance_dir(&root, &valid_id)?;
+    let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
+    let logs_dir = canonical_dir.join("logs");
+
+    match fs::symlink_metadata(&logs_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) {
+                return Err(AppError::InvalidInput(
+                    "Refused unsafe symbolic link or reparse point at instance logs directory."
+                        .to_string(),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(AppError::InvalidInput(
+                    "Instance logs path is not a directory.".to_string(),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(InstanceLogFilesReport {
+                instance_id: valid_id,
+                logs_dir_exists: false,
+                truncated_list: false,
+                files: Vec::new(),
+            });
+        }
+        Err(err) => {
+            return Err(AppError::Internal(format!(
+                "Could not inspect instance logs directory: {err}"
+            )));
+        }
+    }
+
+    validate_directory_chain_no_symlinks(&logs_dir)?;
+    let canonical_logs_dir = fs::canonicalize(&logs_dir).map_err(|err| {
+        AppError::Internal(format!("Could not canonicalize logs directory: {err}"))
+    })?;
+    if !canonical_logs_dir.starts_with(&canonical_dir) {
+        return Err(AppError::InvalidInput(
+            "Instance logs directory escaped managed instance containment.".to_string(),
+        ));
+    }
+
+    let entries = fs::read_dir(&canonical_logs_dir).map_err(|err| {
+        AppError::Internal(format!("Could not read instance logs directory: {err}"))
+    })?;
+
+    let mut files: Vec<InstanceLogFileEntry> = Vec::new();
+    let mut scanned_entries: usize = 0;
+    let mut scan_truncated = false;
+    for entry_res in entries {
+        if scanned_entries >= MAX_LOG_SCAN_ENTRIES {
+            scan_truncated = true;
+            break;
+        }
+        scanned_entries += 1;
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let entry_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+            continue;
+        }
+        let Some(name_str) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        if validate_log_file_name(&name_str).is_err() {
+            continue;
+        }
+        let compressed = name_str.ends_with(".log.gz");
+        files.push(InstanceLogFileEntry {
+            file_name: name_str,
+            size_bytes: meta.len(),
+            modified_at_epoch_ms: metadata_modified_epoch_ms(&meta),
+            compressed,
+            readable: !compressed,
+            note: if compressed {
+                Some("Compressed .log.gz archive — extract externally to inspect full contents."
+                    .to_string())
+            } else {
+                None
+            },
+        });
+    }
+
+    files.sort_by(|a, b| {
+        let a_latest = a.file_name == "latest.log";
+        let b_latest = b.file_name == "latest.log";
+        b_latest
+            .cmp(&a_latest)
+            .then_with(|| b.modified_at_epoch_ms.cmp(&a.modified_at_epoch_ms))
+            .then_with(|| b.file_name.cmp(&a.file_name))
+    });
+
+    let truncated_list = scan_truncated || files.len() > MAX_LOG_LIST_ENTRIES;
+    if files.len() > MAX_LOG_LIST_ENTRIES {
+        files.truncate(MAX_LOG_LIST_ENTRIES);
+    }
+
+    Ok(InstanceLogFilesReport {
+        instance_id: valid_id,
+        logs_dir_exists: true,
+        truncated_list,
+        files,
+    })
+}
+
+pub fn read_instance_log_file_in_dir(
+    base_data_dir: &Path,
+    input: ReadInstanceLogFileInput,
+) -> AppResult<InstanceLogContentReport> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
+    let valid_file = validate_log_file_name(&input.file_name)?;
+    let max_lines = input
+        .max_lines
+        .unwrap_or(DEFAULT_LOG_READ_LINES)
+        .clamp(1, MAX_LOG_READ_LINES);
+
+    let root = resolve_instances_root(base_data_dir);
+    let dir = resolve_managed_instance_dir(&root, &valid_id)?;
+    let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
+    let logs_dir = canonical_dir.join("logs");
+    if !logs_dir.exists() {
+        return Err(AppError::InvalidInput(
+            "No logs directory exists yet for this server instance.".to_string(),
+        ));
+    }
+    validate_directory_chain_no_symlinks(&logs_dir)?;
+    let canonical_logs_dir = fs::canonicalize(&logs_dir).map_err(|err| {
+        AppError::Internal(format!("Could not canonicalize logs directory: {err}"))
+    })?;
+    if !canonical_logs_dir.starts_with(&canonical_dir) {
+        return Err(AppError::InvalidInput(
+            "Instance logs directory escaped managed instance containment.".to_string(),
+        ));
+    }
+
+    let target_path = canonical_logs_dir.join(&valid_file);
+    let meta = match fs::symlink_metadata(&target_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::InvalidInput(format!(
+                "Log file '{valid_file}' does not exist in this instance's logs directory."
+            )));
+        }
+        Err(err) => {
+            return Err(AppError::Internal(format!(
+                "Could not inspect log file '{valid_file}': {err}"
+            )));
+        }
+    };
+    if is_symlink_or_reparse_point(&meta) {
+        return Err(AppError::InvalidInput(format!(
+            "Refused unsafe symbolic link or reparse point for log file '{valid_file}'."
+        )));
+    }
+    if !meta.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "Requested log entry '{valid_file}' is not a regular file."
+        )));
+    }
+    let canonical_target = fs::canonicalize(&target_path).map_err(|err| {
+        AppError::Internal(format!("Could not resolve log file path: {err}"))
+    })?;
+    if !canonical_target.starts_with(&canonical_logs_dir) {
+        return Err(AppError::InvalidInput(
+            "Requested log file escaped the managed instance logs directory.".to_string(),
+        ));
+    }
+
+    let file_size_bytes = meta.len();
+    let modified_at_epoch_ms = metadata_modified_epoch_ms(&meta);
+    let compressed = valid_file.ends_with(".log.gz");
+    if compressed {
+        return Ok(InstanceLogContentReport {
+            instance_id: valid_id,
+            file_name: valid_file,
+            file_size_bytes,
+            modified_at_epoch_ms,
+            start_byte_offset: 0,
+            end_byte_offset: 0,
+            has_older: false,
+            has_newer: false,
+            truncated_file: false,
+            compressed: true,
+            partial_line_at_end: false,
+            read_mode: LogReadMode::Tail,
+            lines: Vec::new(),
+        });
+    }
+
+    let mut file = File::open(&canonical_target).map_err(|err| {
+        AppError::Internal(format!("Could not open log file '{valid_file}': {err}"))
+    })?;
+    let opened_meta = file.metadata().map_err(|err| {
+        AppError::Internal(format!("Could not inspect opened log file '{valid_file}': {err}"))
+    })?;
+    if is_symlink_or_reparse_point(&opened_meta) || !opened_meta.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "Refused unsafe log file '{valid_file}' because it changed to a non-regular file while opening."
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+            return Err(AppError::InvalidInput(format!(
+                "Log file '{valid_file}' was replaced concurrently while opening. Refresh logs and try again."
+            )));
+        }
+    }
+
+    let file_size_bytes = opened_meta.len();
+    let modified_at_epoch_ms = metadata_modified_epoch_ms(&opened_meta);
+
+    let read_cap = MAX_LOG_READ_BYTES as u64;
+    let (read_mode, requested_start) = match input.offset_bytes {
+        Some(off) => (LogReadMode::Window, off.min(file_size_bytes)),
+        None => (LogReadMode::Tail, file_size_bytes.saturating_sub(read_cap)),
+    };
+
+    // Detect whether `requested_start` already sits right after a '\n' line boundary so
+    // forward pagination (`offset_bytes = previous.end_byte_offset`) never drops the next line.
+    let starts_on_line_boundary = if requested_start == 0 {
+        true
+    } else {
+        file.seek(SeekFrom::Start(requested_start - 1)).map_err(|err| {
+            AppError::Internal(format!("Could not seek inside log file '{valid_file}': {err}"))
+        })?;
+        let mut prev_byte = [0u8; 1];
+        match file.read_exact(&mut prev_byte) {
+            Ok(()) => prev_byte[0] == b'\n',
+            Err(_) => false,
+        }
+    };
+
+    if requested_start > 0 {
+        file.seek(SeekFrom::Start(requested_start)).map_err(|err| {
+            AppError::Internal(format!("Could not seek inside log file '{valid_file}': {err}"))
+        })?;
+    }
+
+    let mut raw_buf = Vec::new();
+    file.take(read_cap).read_to_end(&mut raw_buf).map_err(|err| {
+        AppError::Internal(format!("Could not read log file '{valid_file}': {err}"))
+    })?;
+
+    let bytes_read = raw_buf.len() as u64;
+    let truncated_file = file_size_bytes > read_cap;
+
+    // Drop a leading partial line only when starting mid-line inside the file.
+    let mut slice: &[u8] = &raw_buf;
+    let mut slice_base_offset = requested_start;
+    if requested_start > 0 && !starts_on_line_boundary {
+        if let Some(first_nl) = slice.iter().position(|&b| b == b'\n') {
+            slice_base_offset = slice_base_offset.saturating_add((first_nl + 1) as u64);
+            slice = &slice[first_nl + 1..];
+        } else if bytes_read == read_cap {
+            // Single line longer than the read window; keep bounded text cleanly.
+        }
+    }
+
+    // Single-pass O(N) byte-span splitting so returned offsets match the exact kept lines.
+    struct LogLineSpan {
+        rel_start: usize,
+        rel_end: usize,
+        content_end: usize,
+        has_newline: bool,
+    }
+    let mut spans: Vec<LogLineSpan> = Vec::new();
+    let mut pos = 0usize;
+    while pos < slice.len() {
+        if let Some(nl_rel) = slice[pos..].iter().position(|&b| b == b'\n') {
+            let nl_idx = pos + nl_rel;
+            let content_end = if nl_idx > pos && slice[nl_idx - 1] == b'\r' {
+                nl_idx - 1
+            } else {
+                nl_idx
+            };
+            let rel_end = nl_idx + 1;
+            spans.push(LogLineSpan {
+                rel_start: pos,
+                rel_end,
+                content_end,
+                has_newline: true,
+            });
+            pos = rel_end;
+        } else {
+            let rel_end = slice.len();
+            let content_end = if rel_end > pos && slice[rel_end - 1] == b'\r' {
+                rel_end - 1
+            } else {
+                rel_end
+            };
+            spans.push(LogLineSpan {
+                rel_start: pos,
+                rel_end,
+                content_end,
+                has_newline: false,
+            });
+            break;
+        }
+    }
+
+    let kept_spans: &[LogLineSpan] = if spans.len() > max_lines {
+        if read_mode == LogReadMode::Tail {
+            &spans[spans.len() - max_lines..]
+        } else {
+            &spans[..max_lines]
+        }
+    } else {
+        &spans[..]
+    };
+
+    let (start_byte_offset, end_byte_offset, partial_line_at_end) = if let (Some(first), Some(last)) =
+        (kept_spans.first(), kept_spans.last())
+    {
+        let start_off = slice_base_offset.saturating_add(first.rel_start as u64);
+        let end_off = slice_base_offset
+            .saturating_add(last.rel_end as u64)
+            .min(file_size_bytes);
+        let partial = !last.has_newline && end_off >= file_size_bytes;
+        (start_off, end_off, partial)
+    } else {
+        (slice_base_offset, slice_base_offset.min(file_size_bytes), false)
+    };
+
+    let mut lines: Vec<String> = Vec::with_capacity(kept_spans.len());
+    for span in kept_spans {
+        let decoded = String::from_utf8_lossy(&slice[span.rel_start..span.content_end]);
+        let sanitized = sanitize_console_control_chars(&decoded);
+        let mut capped: String = sanitized.chars().take(MAX_CONSOLE_LINE_LEN).collect();
+        if sanitized.chars().count() > MAX_CONSOLE_LINE_LEN {
+            capped.push_str(" ... [line truncated]");
+        }
+        lines.push(capped);
+    }
+
+    let has_older = start_byte_offset > 0;
+    let has_newer = end_byte_offset < file_size_bytes;
+
+    Ok(InstanceLogContentReport {
+        instance_id: valid_id,
+        file_name: valid_file,
+        file_size_bytes,
+        modified_at_epoch_ms,
+        start_byte_offset,
+        end_byte_offset,
+        has_older,
+        has_newer,
+        truncated_file,
+        compressed: false,
+        partial_line_at_end,
+        read_mode,
+        lines,
+    })
 }
 
 fn strip_ansi_csi(input: &str) -> String {
@@ -1860,6 +2505,37 @@ impl ServerProcessManager {
             .unwrap_or(false)
     }
 
+    pub(crate) fn get_console_cursor_snapshot(
+        &self,
+        instance_id: &str,
+    ) -> Option<(u64, InstanceLifecycleState, u64, bool)> {
+        let guard = self.inner.lock().ok()?;
+        let entry = guard.processes.get(instance_id)?;
+        let accepting = entry.accepting_stdin.load(Ordering::SeqCst);
+        Some((entry.run_id, entry.status, entry.next_seq, accepting))
+    }
+
+    pub(crate) fn read_console_lines_after(
+        &self,
+        instance_id: &str,
+        expected_run_id: u64,
+        after_seq: u64,
+    ) -> Option<(InstanceLifecycleState, Vec<ConsoleLogLine>, bool)> {
+        let guard = self.inner.lock().ok()?;
+        let entry = guard.processes.get(instance_id)?;
+        if entry.run_id != expected_run_id {
+            return None;
+        }
+        let lines: Vec<ConsoleLogLine> = entry
+            .console
+            .iter()
+            .filter(|l| l.seq > after_seq)
+            .cloned()
+            .collect();
+        let accepting = entry.accepting_stdin.load(Ordering::SeqCst);
+        Some((entry.status, lines, accepting))
+    }
+
     pub(crate) fn get_active_snapshot_details(
         &self,
         instance_id: &str,
@@ -1923,6 +2599,17 @@ impl ServerProcessManager {
         instance_id: &str,
         minimum_java_version: Option<u32>,
     ) -> AppResult<ConsoleOutputReport> {
+        self.get_console_output_since(base_data_dir, instance_id, minimum_java_version, None, None)
+    }
+
+    pub fn get_console_output_since(
+        &self,
+        base_data_dir: &Path,
+        instance_id: &str,
+        minimum_java_version: Option<u32>,
+        since_seq: Option<u64>,
+        expected_run_id: Option<u64>,
+    ) -> AppResult<ConsoleOutputReport> {
         let valid_id = validate_instance_id(instance_id)?;
         // Fast path: when the process manager already tracks this instance, read state + lines
         // directly from memory instead of re-hashing the JAR or re-spawning `java -version`.
@@ -1934,9 +2621,44 @@ impl ServerProcessManager {
                     | InstanceLifecycleState::Running
                     | InstanceLifecycleState::Stopping
             );
-            Some(ConsoleOutputReport {
+            let accepting = entry.accepting_stdin.load(Ordering::SeqCst);
+            let stdin_arc = entry.stdin.clone();
+            let entry_status = entry.status;
+            let oldest_seq = entry.console.front().map(|l| l.seq);
+            let latest_seq = entry.next_seq;
+            let same_run = expected_run_id.is_none() || expected_run_id == Some(entry.run_id);
+
+            let (lines, is_incremental, gap_detected) = match since_seq {
+                Some(cursor) if same_run => {
+                    let evicted_past_cursor = match oldest_seq {
+                        Some(oldest) => cursor < oldest.saturating_sub(1),
+                        None => false,
+                    };
+                    if evicted_past_cursor {
+                        (entry.console.iter().cloned().collect(), false, true)
+                    } else if cursor > latest_seq {
+                        // Cursor ahead of current run (e.g. unexpected reset): send full surviving buffer.
+                        (entry.console.iter().cloned().collect(), false, true)
+                    } else {
+                        let delta: Vec<ConsoleLogLine> = entry
+                            .console
+                            .iter()
+                            .filter(|l| l.seq > cursor)
+                            .cloned()
+                            .collect();
+                        (delta, true, false)
+                    }
+                }
+                Some(_) => {
+                    // Run ID changed since client's last poll; return full surviving buffer for the new run.
+                    (entry.console.iter().cloned().collect(), false, true)
+                }
+                None => (entry.console.iter().cloned().collect(), false, false),
+            };
+
+            let report = ConsoleOutputReport {
                 instance_id: valid_id.clone(),
-                lifecycle_state: entry.status,
+                lifecycle_state: entry_status,
                 process_running,
                 process_pid: if process_running { entry.pid } else { None },
                 stop_timed_out: process_running && entry.stop_timed_out,
@@ -1945,10 +2667,31 @@ impl ServerProcessManager {
                 unexpected_exit: entry.unexpected_exit,
                 last_exit_code: entry.last_exit_code,
                 last_error: entry.last_error.clone(),
-                lines: entry.console.iter().cloned().collect(),
-            })
+                run_id: Some(entry.run_id),
+                latest_seq,
+                oldest_seq,
+                truncated_count: entry.console_truncated_count,
+                buffer_capacity: MAX_CONSOLE_LINES,
+                is_incremental,
+                gap_detected,
+                stdin_available: false,
+                has_in_memory_buffer: true,
+                lines,
+            };
+            Some((report, entry_status, accepting, stdin_arc))
         });
-        if let Some(report) = mem_report {
+        if let Some((mut report, entry_status, accepting, stdin_arc)) = mem_report {
+            // Check stdin handle availability AFTER releasing self.inner so a blocked stdin write
+            // never stalls process manager polling or UI status checks.
+            report.stdin_available = matches!(
+                entry_status,
+                InstanceLifecycleState::Starting | InstanceLifecycleState::Running
+            ) && accepting
+                && match stdin_arc.try_lock() {
+                    Ok(s) => s.is_some(),
+                    Err(std::sync::TryLockError::WouldBlock) => true,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_some(),
+                };
             return Ok(report);
         }
 
@@ -1970,8 +2713,124 @@ impl ServerProcessManager {
             unexpected_exit: snapshot.unexpected_exit,
             last_exit_code: snapshot.last_exit_code,
             last_error: snapshot.last_error,
+            run_id: None,
+            latest_seq: 0,
+            oldest_seq: None,
+            truncated_count: 0,
+            buffer_capacity: MAX_CONSOLE_LINES,
+            is_incremental: false,
+            gap_detected: false,
+            stdin_available: false,
+            has_in_memory_buffer: false,
             lines: Vec::new(),
         })
+    }
+
+    pub fn send_server_command(
+        &self,
+        instance_id: &str,
+        raw_command: &str,
+        expected_run_id: Option<u64>,
+    ) -> AppResult<SendServerCommandResult> {
+        let valid_id = validate_instance_id(instance_id)?;
+        let valid_cmd = validate_console_command(raw_command)?;
+
+        let (my_run_id, stdin_arc, accepting_stdin) = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| AppError::Internal("Process manager lock poisoned.".to_string()))?;
+            if guard.shutting_down {
+                return Err(AppError::InvalidInput(
+                    "Application is shutting down; commands cannot be sent right now.".to_string(),
+                ));
+            }
+            let entry = guard.processes.get(&valid_id).ok_or_else(|| {
+                AppError::InvalidInput(
+                    "Server instance is not currently running. Start the server before sending commands."
+                        .to_string(),
+                )
+            })?;
+            match entry.status {
+                InstanceLifecycleState::Starting | InstanceLifecycleState::Running => {}
+                InstanceLifecycleState::Stopping => {
+                    return Err(AppError::InvalidInput(
+                        "Server instance is currently stopping and cannot accept new commands."
+                            .to_string(),
+                    ));
+                }
+                _ => {
+                    return Err(AppError::InvalidInput(
+                        "Server instance is not active. Start the server before sending commands."
+                            .to_string(),
+                    ));
+                }
+            }
+            if let Some(req_run_id) = expected_run_id {
+                if entry.run_id != req_run_id {
+                    return Err(AppError::InvalidInput(
+                        "The server restarted or changed run session. Refresh the console and try sending your command again."
+                            .to_string(),
+                    ));
+                }
+            }
+            (
+                entry.run_id,
+                entry.stdin.clone(),
+                entry.accepting_stdin.clone(),
+            )
+        };
+
+        let write_result = {
+            let mut stdin_guard = stdin_arc.lock().unwrap_or_else(|p| p.into_inner());
+            // Re-check accepting_stdin while holding stdin_guard so commands never write after
+            // stop/force-stop/shutdown/exit closes command admission.
+            if !accepting_stdin.load(Ordering::SeqCst) {
+                return Err(AppError::InvalidInput(
+                    "Server instance is stopping or shutting down and cannot accept new commands."
+                        .to_string(),
+                ));
+            }
+            let res = send_command_to_stdin_pipe(&mut *stdin_guard, &valid_cmd);
+            if let Err(ref err) = res {
+                if err.kind() == std::io::ErrorKind::BrokenPipe {
+                    accepting_stdin.store(false, Ordering::SeqCst);
+                    *stdin_guard = None;
+                }
+            }
+            res
+        };
+
+        match write_result {
+            Ok(bytes_written) => {
+                Self::push_console_line_for_run(
+                    &self.inner,
+                    &valid_id,
+                    ConsoleStreamKind::System,
+                    &format!("Submitted console command: {valid_cmd}"),
+                    my_run_id,
+                );
+                Ok(SendServerCommandResult {
+                    instance_id: valid_id,
+                    run_id: my_run_id,
+                    command: valid_cmd,
+                    accepted_at_epoch_ms: current_epoch_ms(),
+                    bytes_written,
+                })
+            }
+            Err(err) => {
+                Self::push_console_line_for_run(
+                    &self.inner,
+                    &valid_id,
+                    ConsoleStreamKind::System,
+                    &format!("Command could not be delivered to server stdin ({err})."),
+                    my_run_id,
+                );
+                Err(AppError::InvalidInput(format!(
+                    "Could not send command because the server input pipe is unavailable or closed ({err}). Wait for status refresh before retrying."
+                )))
+            }
+        }
     }
 
     fn push_console_line_for_run(
@@ -2002,8 +2861,9 @@ impl ServerProcessManager {
         truncated_by_reader: bool,
         expected_run_id: Option<u64>,
     ) -> bool {
-        let mut display: String = raw_line.chars().take(MAX_CONSOLE_LINE_LEN).collect();
-        if truncated_by_reader {
+        let cleaned = sanitize_console_control_chars(raw_line);
+        let mut display: String = cleaned.chars().take(MAX_CONSOLE_LINE_LEN).collect();
+        if truncated_by_reader || cleaned.chars().count() > MAX_CONSOLE_LINE_LEN {
             display.push_str(" ... [line truncated]");
         }
         let mut guard = inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -2015,10 +2875,11 @@ impl ServerProcessManager {
                 return false;
             }
         }
-        entry.next_seq += 1;
+        entry.next_seq = entry.next_seq.saturating_add(1);
         let seq = entry.next_seq;
         if entry.console.len() >= MAX_CONSOLE_LINES {
             entry.console.pop_front();
+            entry.console_truncated_count = entry.console_truncated_count.saturating_add(1);
         }
         entry.console.push_back(ConsoleLogLine {
             seq,
@@ -2189,8 +3050,10 @@ impl ServerProcessManager {
                     launch_jar_name: jar_name.clone(),
                     child: child_slot,
                     stdin: stdin_slot,
+                    accepting_stdin: Arc::new(AtomicBool::new(false)),
                     console: VecDeque::with_capacity(64),
                     next_seq: 0,
+                    console_truncated_count: 0,
                 },
             );
         }
@@ -2250,7 +3113,7 @@ impl ServerProcessManager {
         let stderr_pipe = child.stderr.take();
         let stdin_pipe = child.stdin.take();
 
-        let (child_arc, stdin_arc) = {
+        let (child_arc, stdin_arc, accepting_stdin_arc) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -2272,6 +3135,7 @@ impl ServerProcessManager {
                     entry.readiness_timed_out = false;
                     entry.unexpected_exit = false;
                 }
+                entry.accepting_stdin.store(false, Ordering::SeqCst);
                 drop(guard);
                 let _ = child.kill();
                 let _ = child.wait();
@@ -2281,9 +3145,20 @@ impl ServerProcessManager {
                 ));
             }
             entry.pid = Some(pid);
+            let has_stdin = stdin_pipe.is_some();
             *entry.child.lock().unwrap_or_else(|p| p.into_inner()) = Some(child);
             *entry.stdin.lock().unwrap_or_else(|p| p.into_inner()) = stdin_pipe;
-            (entry.child.clone(), entry.stdin.clone())
+            let can_accept = has_stdin
+                && matches!(
+                    entry.status,
+                    InstanceLifecycleState::Starting | InstanceLifecycleState::Running
+                );
+            entry.accepting_stdin.store(can_accept, Ordering::SeqCst);
+            (
+                entry.child.clone(),
+                entry.stdin.clone(),
+                entry.accepting_stdin.clone(),
+            )
         };
 
         Self::push_console_line_for_run(
@@ -2408,6 +3283,7 @@ impl ServerProcessManager {
             };
 
             if let Some(done) = wait_result {
+                accepting_stdin_arc.store(false, Ordering::SeqCst);
                 *stdin_arc.lock().unwrap_or_else(|p| p.into_inner()) = None;
 
                 let (final_state, exit_code, err_msg, unexpected_exit, log_msg) = {
@@ -2415,6 +3291,7 @@ impl ServerProcessManager {
                     let Some(entry) = guard.processes.get_mut(&id_mon) else {
                         return;
                     };
+                    entry.accepting_stdin.store(false, Ordering::SeqCst);
                     if entry.run_id != my_run_id {
                         return;
                     }
@@ -2688,6 +3565,7 @@ impl ServerProcessManager {
                 ));
             }
             entry.status = InstanceLifecycleState::Stopping;
+            entry.accepting_stdin.store(false, Ordering::SeqCst);
             entry.stop_requested_at = Some(Instant::now());
             entry.stop_timed_out = false;
             (entry.run_id, entry.stdin.clone())
@@ -2780,6 +3658,7 @@ impl ServerProcessManager {
                 ));
             }
             entry.force_killed = true;
+            entry.accepting_stdin.store(false, Ordering::SeqCst);
             entry.status = InstanceLifecycleState::Stopping;
             (entry.run_id, entry.child.clone())
         };
@@ -2835,6 +3714,7 @@ fn shutdown_process_manager_inner(inner: &Arc<Mutex<ProcessManagerInner>>) {
                     | InstanceLifecycleState::Stopping
             ) {
                 entry.intentional_shutdown = true;
+                entry.accepting_stdin.store(false, Ordering::SeqCst);
                 entry.status = InstanceLifecycleState::Stopping;
                 collected.push((
                     entry.instance_id.clone(),
@@ -4087,8 +4967,10 @@ mod tests {
                     launch_jar_name: "paper.jar".to_string(),
                     child: Arc::new(Mutex::new(None)),
                     stdin: Arc::new(Mutex::new(None)),
+                    accepting_stdin: Arc::new(AtomicBool::new(true)),
                     console: VecDeque::new(),
                     next_seq: 0,
+                    console_truncated_count: 0,
                 },
             );
         }
@@ -4154,8 +5036,10 @@ mod tests {
                     launch_jar_name: "paper.jar".to_string(),
                     child: Arc::new(Mutex::new(None)),
                     stdin: Arc::new(Mutex::new(None)),
+                    accepting_stdin: Arc::new(AtomicBool::new(true)),
                     console: VecDeque::new(),
                     next_seq: 0,
+                    console_truncated_count: 0,
                 },
             );
         }
@@ -4195,5 +5079,513 @@ mod tests {
         assert_eq!(entry.readiness_state, ServerReadinessState::Ready);
         assert!(!entry.readiness_timed_out);
         assert!(entry.ready_at_epoch_ms.is_some());
+    }
+
+    #[test]
+    fn stage11_console_command_validation_and_stdin_pipe_handling() {
+        assert_eq!(validate_console_command("  list  ").unwrap(), "list");
+        assert!(validate_console_command("").is_err());
+        assert!(validate_console_command("   ").is_err());
+        assert!(validate_console_command("say hi\nstop").is_err());
+        assert!(validate_console_command("say hi\rstop").is_err());
+        assert!(validate_console_command("say\0hi").is_err());
+        assert!(validate_console_command("say\x07bell").is_err());
+        let too_long = "a".repeat(MAX_CONSOLE_COMMAND_LEN + 1);
+        assert!(validate_console_command(&too_long).is_err());
+
+        // Valid write appends newline terminator cleanly.
+        let mut sink: Option<Vec<u8>> = Some(Vec::new());
+        let written = send_command_to_stdin_pipe(&mut sink, "time set day").unwrap();
+        assert_eq!(written, "time set day\n".len());
+        assert_eq!(sink.as_deref(), Some(&b"time set day\n"[..]));
+
+        // Closed pipe returns BrokenPipe error.
+        let mut closed: Option<Vec<u8>> = None;
+        let err = send_command_to_stdin_pipe(&mut closed, "list").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+
+        // Failing writer surfaces I/O error cleanly.
+        struct BrokenWriter;
+        impl Write for BrokenWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "simulated broken pipe",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut broken = Some(BrokenWriter);
+        let err = send_command_to_stdin_pipe(&mut broken, "say test").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn stage11_send_server_command_rejects_stopped_stopping_and_stale_run_id() {
+        let pm = ServerProcessManager::default();
+        let entry_id = "inst_195a_011_0001".to_string();
+
+        // Missing / stopped instance rejected.
+        assert!(pm.send_server_command(&entry_id, "list", None).is_err());
+
+        {
+            let mut guard = pm.inner.lock().unwrap();
+            guard.processes.insert(
+                entry_id.clone(),
+                ManagedProcessEntry {
+                    run_id: 50,
+                    instance_id: entry_id.clone(),
+                    status: InstanceLifecycleState::Running,
+                    readiness_state: ServerReadinessState::Ready,
+                    readiness_timed_out: false,
+                    ready_at_epoch_ms: Some(1),
+                    unexpected_exit: false,
+                    pid: Some(1000),
+                    started_at_epoch_ms: 1,
+                    launched_at_instant: Instant::now(),
+                    stop_requested_at: None,
+                    stop_timed_out: false,
+                    force_killed: false,
+                    intentional_shutdown: false,
+                    reaped_by_shutdown: false,
+                    last_exit_code: None,
+                    last_error: None,
+                    launched_memory_min_mb: 1024,
+                    launched_memory_max_mb: 2048,
+                    launched_startup_preset: StartupPreset::Balanced,
+                    launched_jvm_args: Vec::new(),
+                    effective_launch_args: Vec::new(),
+                    launch_java_preflight: JavaPreflightReport {
+                        valid: true,
+                        compatible: true,
+                        required_minimum_java: Some(21),
+                        documented_recommended_java: Some(21),
+                        selected_java_major: Some(21),
+                        selected_java_path: None,
+                        detected_actual_major: Some(21),
+                        summary: "ok".to_string(),
+                        guidance: None,
+                    },
+                    launch_jar_name: "paper.jar".to_string(),
+                    child: Arc::new(Mutex::new(None)),
+                    stdin: Arc::new(Mutex::new(None)),
+                    accepting_stdin: Arc::new(AtomicBool::new(true)),
+                    console: VecDeque::new(),
+                    next_seq: 0,
+                    console_truncated_count: 0,
+                },
+            );
+        }
+
+        // Wrong expected run_id rejected.
+        let stale_err = pm
+            .send_server_command(&entry_id, "list", Some(49))
+            .unwrap_err()
+            .to_string();
+        assert!(stale_err.contains("run session"));
+
+        // Matching run_id with missing stdin handle reports unavailable pipe honestly.
+        let pipe_err = pm
+            .send_server_command(&entry_id, "list", Some(50))
+            .unwrap_err()
+            .to_string();
+        assert!(pipe_err.contains("input pipe"));
+
+        // Stopping status rejects commands before touching stdin.
+        {
+            let mut guard = pm.inner.lock().unwrap();
+            guard.processes.get_mut(&entry_id).unwrap().status = InstanceLifecycleState::Stopping;
+        }
+        let stopping_err = pm
+            .send_server_command(&entry_id, "list", Some(50))
+            .unwrap_err()
+            .to_string();
+        assert!(stopping_err.contains("stopping"));
+    }
+
+    #[test]
+    fn stage11_incremental_console_cursor_gap_and_truncation_tracking() {
+        let pm = ServerProcessManager::default();
+        let entry_id = "inst_195a_011_0002".to_string();
+        let base_dir = PathBuf::from(".");
+        {
+            let mut guard = pm.inner.lock().unwrap();
+            guard.processes.insert(
+                entry_id.clone(),
+                ManagedProcessEntry {
+                    run_id: 10,
+                    instance_id: entry_id.clone(),
+                    status: InstanceLifecycleState::Running,
+                    readiness_state: ServerReadinessState::Ready,
+                    readiness_timed_out: false,
+                    ready_at_epoch_ms: Some(1),
+                    unexpected_exit: false,
+                    pid: Some(1001),
+                    started_at_epoch_ms: 1,
+                    launched_at_instant: Instant::now(),
+                    stop_requested_at: None,
+                    stop_timed_out: false,
+                    force_killed: false,
+                    intentional_shutdown: false,
+                    reaped_by_shutdown: false,
+                    last_exit_code: None,
+                    last_error: None,
+                    launched_memory_min_mb: 1024,
+                    launched_memory_max_mb: 2048,
+                    launched_startup_preset: StartupPreset::Balanced,
+                    launched_jvm_args: Vec::new(),
+                    effective_launch_args: Vec::new(),
+                    launch_java_preflight: JavaPreflightReport {
+                        valid: true,
+                        compatible: true,
+                        required_minimum_java: Some(21),
+                        documented_recommended_java: Some(21),
+                        selected_java_major: Some(21),
+                        selected_java_path: None,
+                        detected_actual_major: Some(21),
+                        summary: "ok".to_string(),
+                        guidance: None,
+                    },
+                    launch_jar_name: "paper.jar".to_string(),
+                    child: Arc::new(Mutex::new(None)),
+                    stdin: Arc::new(Mutex::new(None)),
+                    accepting_stdin: Arc::new(AtomicBool::new(true)),
+                    console: VecDeque::new(),
+                    next_seq: 0,
+                    console_truncated_count: 0,
+                },
+            );
+        }
+
+        for i in 0..(MAX_CONSOLE_LINES + 5) {
+            ServerProcessManager::push_console_line_for_run(
+                &pm.inner,
+                &entry_id,
+                ConsoleStreamKind::Stdout,
+                &format!("line {i}\x07"),
+                10,
+            );
+        }
+
+        let full = pm
+            .get_console_output_since(&base_dir, &entry_id, None, None, None)
+            .unwrap();
+        assert_eq!(full.lines.len(), MAX_CONSOLE_LINES);
+        assert_eq!(full.truncated_count, 5);
+        assert_eq!(full.oldest_seq, Some(6));
+        assert_eq!(full.latest_seq, (MAX_CONSOLE_LINES + 5) as u64);
+        assert!(!full.is_incremental);
+        assert!(!full.gap_detected);
+        // Bell control char stripped safely.
+        assert!(!full.lines.last().unwrap().line.contains('\x07'));
+
+        // Up-to-date cursor returns empty incremental delta.
+        let delta = pm
+            .get_console_output_since(&base_dir, &entry_id, None, Some(full.latest_seq), Some(10))
+            .unwrap();
+        assert!(delta.is_incremental);
+        assert!(!delta.gap_detected);
+        assert!(delta.lines.is_empty());
+
+        // Cursor behind oldest surviving seq triggers gap_detected and full surviving buffer.
+        let gap = pm
+            .get_console_output_since(&base_dir, &entry_id, None, Some(2), Some(10))
+            .unwrap();
+        assert!(!gap.is_incremental);
+        assert!(gap.gap_detected);
+        assert_eq!(gap.lines.len(), MAX_CONSOLE_LINES);
+
+        // Changed run_id triggers full surviving buffer with gap_detected = true.
+        let run_switch = pm
+            .get_console_output_since(&base_dir, &entry_id, None, Some(full.latest_seq), Some(9))
+            .unwrap();
+        assert!(!run_switch.is_incremental);
+        assert!(run_switch.gap_detected);
+        assert_eq!(run_switch.run_id, Some(10));
+    }
+
+    #[test]
+    fn stage11_historical_log_validation_and_bounded_reads() {
+        assert_eq!(validate_log_file_name("latest.log").unwrap(), "latest.log");
+        assert_eq!(
+            validate_log_file_name("2026-12-27-1.log.gz").unwrap(),
+            "2026-12-27-1.log.gz"
+        );
+        assert!(validate_log_file_name("../server.properties").is_err());
+        assert!(validate_log_file_name("sub/latest.log").is_err());
+        assert!(validate_log_file_name("..\\latest.log").is_err());
+        assert!(validate_log_file_name("notes.txt").is_err());
+        assert!(validate_log_file_name("latest.log\0").is_err());
+
+        let base = std::env::temp_dir().join(format!(
+            "shadow_stage11_logs_{}_{}",
+            std::process::id(),
+            current_epoch_ms()
+        ));
+        let inst_id = "inst_195a_011_0003";
+        let inst_dir = base.join("instances").join(inst_id);
+        fs::create_dir_all(&inst_dir).unwrap();
+
+        // Missing logs directory handled honestly.
+        let missing = list_instance_log_files_in_dir(&base, inst_id).unwrap();
+        assert!(!missing.logs_dir_exists);
+        assert!(missing.files.is_empty());
+
+        let logs_dir = inst_dir.join("logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        // Empty log file.
+        let empty_path = logs_dir.join("empty.log");
+        fs::write(&empty_path, b"").unwrap();
+        let empty_read = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "empty.log".to_string(),
+                offset_bytes: None,
+                max_lines: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(empty_read.file_size_bytes, 0);
+        assert!(empty_read.lines.is_empty());
+
+        // Large log file (> MAX_LOG_READ_BYTES) reads bounded tail + older window + partial line.
+        let latest_path = logs_dir.join("latest.log");
+        let mut big = Vec::new();
+        for i in 0..4000 {
+            let line = format!("[12:00:00 INFO]: Log entry number {i:05} padding payload data\n");
+            big.extend_from_slice(line.as_bytes());
+        }
+        big.extend_from_slice(b"[12:00:01 INFO]: Partial trailing line without newline");
+        fs::write(&latest_path, &big).unwrap();
+
+        let tail = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "latest.log".to_string(),
+                offset_bytes: None,
+                max_lines: Some(50),
+            },
+        )
+        .unwrap();
+        assert!(tail.truncated_file);
+        assert!(tail.has_older);
+        assert!(!tail.has_newer);
+        assert!(tail.partial_line_at_end);
+        assert_eq!(tail.lines.len(), 50);
+        assert!(tail.lines.last().unwrap().contains("Partial trailing line"));
+
+        let head = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "latest.log".to_string(),
+                offset_bytes: Some(0),
+                max_lines: Some(10),
+            },
+        )
+        .unwrap();
+        assert!(!head.has_older);
+        assert!(head.has_newer);
+        assert!(head.lines[0].contains("00000"));
+
+        // Rotated compressed archive listed honestly as unreadable.
+        fs::write(logs_dir.join("2026-12-26-1.log.gz"), b"\x1f\x8b").unwrap();
+        let listed = list_instance_log_files_in_dir(&base, inst_id).unwrap();
+        assert!(listed.logs_dir_exists);
+        let gz = listed
+            .files
+            .iter()
+            .find(|f| f.file_name == "2026-12-26-1.log.gz")
+            .unwrap();
+        assert!(gz.compressed);
+        assert!(!gz.readable);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stage11_1_cursor_overflow_and_accepting_stdin_gate() {
+        let pm = ServerProcessManager::default();
+        let entry_id = "inst_195a_111_0001".to_string();
+        let base_dir = PathBuf::from(".");
+        let accepting = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = pm.inner.lock().unwrap();
+            guard.processes.insert(
+                entry_id.clone(),
+                ManagedProcessEntry {
+                    run_id: 300,
+                    instance_id: entry_id.clone(),
+                    status: InstanceLifecycleState::Running,
+                    readiness_state: ServerReadinessState::Ready,
+                    readiness_timed_out: false,
+                    ready_at_epoch_ms: Some(1),
+                    unexpected_exit: false,
+                    pid: Some(2002),
+                    started_at_epoch_ms: 1,
+                    launched_at_instant: Instant::now(),
+                    stop_requested_at: None,
+                    stop_timed_out: false,
+                    force_killed: false,
+                    intentional_shutdown: false,
+                    reaped_by_shutdown: false,
+                    last_exit_code: None,
+                    last_error: None,
+                    launched_memory_min_mb: 1024,
+                    launched_memory_max_mb: 2048,
+                    launched_startup_preset: StartupPreset::Balanced,
+                    launched_jvm_args: Vec::new(),
+                    effective_launch_args: Vec::new(),
+                    launch_java_preflight: JavaPreflightReport {
+                        valid: true,
+                        compatible: true,
+                        required_minimum_java: Some(21),
+                        documented_recommended_java: Some(21),
+                        selected_java_major: Some(21),
+                        selected_java_path: None,
+                        detected_actual_major: Some(21),
+                        summary: "ok".to_string(),
+                        guidance: None,
+                    },
+                    launch_jar_name: "paper.jar".to_string(),
+                    child: Arc::new(Mutex::new(None)),
+                    stdin: Arc::new(Mutex::new(None)),
+                    accepting_stdin: accepting.clone(),
+                    console: VecDeque::new(),
+                    next_seq: 0,
+                    console_truncated_count: 0,
+                },
+            );
+        }
+        ServerProcessManager::push_console_line_for_run(
+            &pm.inner,
+            &entry_id,
+            ConsoleStreamKind::Stdout,
+            "first line",
+            300,
+        );
+
+        // u64::MAX cursor must NOT panic/wrap; it reports gap_detected cleanly.
+        let max_cursor = pm
+            .get_console_output_since(&base_dir, &entry_id, None, Some(u64::MAX), Some(300))
+            .unwrap();
+        assert!(max_cursor.gap_detected);
+        assert!(!max_cursor.is_incremental);
+        assert!(!max_cursor.stdin_available);
+
+        // Even while status is still Running, accepting_stdin == false blocks send_server_command.
+        let blocked = pm
+            .send_server_command(&entry_id, "list", Some(300))
+            .unwrap_err()
+            .to_string();
+        assert!(blocked.contains("stopping or shutting down"));
+    }
+
+    #[test]
+    fn stage11_1_lossless_log_pagination_and_validation_hardening() {
+        // C1 and bidi overrides stripped cleanly.
+        let dirty = "ok\u{0085}\u{009b}31m\u{202e}spoof\u{2066}end\t\x1b[32mhi";
+        let clean = sanitize_console_control_chars(dirty);
+        assert!(!clean.contains('\u{0085}'));
+        assert!(!clean.contains('\u{009b}'));
+        assert!(!clean.contains('\u{202e}'));
+        assert!(!clean.contains('\u{2066}'));
+        assert!(clean.contains('\t'));
+        assert!(clean.contains('\x1b'));
+
+        // Stricter filename validation.
+        assert!(validate_log_file_name(" latest.log ").is_err());
+        assert!(validate_log_file_name("CON.log").is_err());
+        assert!(validate_log_file_name("aux.log.gz").is_err());
+        assert!(validate_log_file_name("COM1.log").is_err());
+        assert!(validate_log_file_name("LPT9.extra.log").is_err());
+        assert!(validate_log_file_name("bad..log").is_err());
+        assert!(validate_log_file_name("bad .log").is_err());
+        assert_eq!(validate_log_file_name("console.log").unwrap(), "console.log");
+
+        // Exact lossless forward pagination (Window -> Newer) with zero skipped lines.
+        let base = std::env::temp_dir().join(format!(
+            "shadow_stage11_1_logs_{}_{}",
+            std::process::id(),
+            current_epoch_ms()
+        ));
+        let inst_id = "inst_195a_111_0002";
+        let logs_dir = base.join("instances").join(inst_id).join("logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let mut content = String::new();
+        for i in 0..25 {
+            content.push_str(&format!("line-{i:02}\n"));
+        }
+        fs::write(logs_dir.join("latest.log"), content.as_bytes()).unwrap();
+
+        let p1 = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "latest.log".to_string(),
+                offset_bytes: Some(0),
+                max_lines: Some(10),
+            },
+        )
+        .unwrap();
+        assert_eq!(p1.lines.len(), 10);
+        assert_eq!(p1.lines[0], "line-00");
+        assert_eq!(p1.lines[9], "line-09");
+        assert!(p1.has_newer);
+
+        let p2 = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "latest.log".to_string(),
+                offset_bytes: Some(p1.end_byte_offset),
+                max_lines: Some(10),
+            },
+        )
+        .unwrap();
+        assert_eq!(p2.lines.len(), 10);
+        assert_eq!(p2.lines[0], "line-10");
+        assert_eq!(p2.lines[9], "line-19");
+        assert!(p2.has_older);
+        assert!(p2.has_newer);
+
+        let p3 = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "latest.log".to_string(),
+                offset_bytes: Some(p2.end_byte_offset),
+                max_lines: Some(10),
+            },
+        )
+        .unwrap();
+        assert_eq!(p3.lines.len(), 5);
+        assert_eq!(p3.lines[0], "line-20");
+        assert_eq!(p3.lines[4], "line-24");
+        assert!(!p3.has_newer);
+
+        // Tail returns exact start_byte_offset of the first kept line so Older does not skip lines.
+        let tail = read_instance_log_file_in_dir(
+            &base,
+            ReadInstanceLogFileInput {
+                instance_id: inst_id.to_string(),
+                file_name: "latest.log".to_string(),
+                offset_bytes: None,
+                max_lines: Some(5),
+            },
+        )
+        .unwrap();
+        assert_eq!(tail.lines, vec!["line-20", "line-21", "line-22", "line-23", "line-24"]);
+        assert_eq!(tail.start_byte_offset, p3.start_byte_offset);
+        assert!(tail.has_older);
+        assert!(!tail.has_newer);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

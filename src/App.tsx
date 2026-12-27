@@ -28,10 +28,17 @@ import {
   SaveInstanceStartupConfigResult,
 } from './lib/startupConfig';
 import {
+  BanActionKind,
+  OperatorActionKind,
+  WhitelistActionKind,
+} from './lib/players';
+import {
   CreateServerInstancePayload,
   DeleteServerInstancePayload,
   InstanceConsoleState,
   InstanceLifecycleStateBundle,
+  InstanceLogContentState,
+  InstanceLogFilesState,
   JavaInstallJobState,
   JavaInstallOptionsState,
   JavaScanState,
@@ -40,6 +47,7 @@ import {
   PaperCompatibilityState,
   PaperServerDownloadState,
   PaperVersionDetailsState,
+  PlayerAdminSnapshotState,
   PrerequisitesState,
   ProfilePersistenceState,
   RuntimeBridgeState,
@@ -60,21 +68,29 @@ import {
   evaluatePrerequisites,
   fetchInstanceConsoleOutput,
   fetchInstanceLifecycleStatus,
+  fetchInstanceLogFiles,
   fetchJavaInstallOptions,
   fetchJavaInstallProgress,
   fetchPaperMcDownloadProgress,
   fetchPaperVersionDetails,
   fetchPaperVersions,
+  fetchPlayerAdminSnapshot,
   fetchRuntimeBridgeState,
   fetchSystemReadinessSnapshot,
   forceStopServerInstance,
   getInstanceStartupConfig,
   initializeServerInstance,
   isTauriRuntime,
+  kickOnlinePlayer,
   listServerInstances,
   loadOnboardingProfileState,
   loadServerPropertiesConfig,
+  manageOperator,
+  managePlayerBan,
+  manageWhitelist,
   openInstanceFolder,
+  queryOnlinePlayers,
+  readInstanceLogFile,
   recoverInstanceMetadata,
   resetCorruptedProfile,
   resetJavaInstallState,
@@ -83,6 +99,7 @@ import {
   saveOnboardingDraft,
   saveServerPropertiesConfig,
   scanJavaInstallations,
+  sendServerConsoleCommand,
   startManagedJavaInstall,
   startPaperMcServerDownload,
   startServerInstance,
@@ -90,6 +107,7 @@ import {
   updateLocalProfile,
   updateServerInstance,
 } from './lib/tauriBridge';
+import { mergeIncrementalConsoleReport } from './lib/console';
 import { BrandMark } from './components/BrandMark';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { DesktopHeader } from './components/DesktopHeader';
@@ -98,6 +116,8 @@ import { InstancesView } from './components/InstancesView';
 import { JavaRuntimeView } from './components/JavaRuntimeView';
 import { JavaInstallModal } from './components/JavaInstallModal';
 import { PaperMcView } from './components/PaperMcView';
+import { ServerConsoleView } from './components/ServerConsoleView';
+import { PlayerAdminView } from './components/PlayerAdminView';
 import { PlannedModuleView } from './components/PlannedModuleView';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { ProfileEditorDialog } from './components/ProfileEditorDialog';
@@ -130,6 +150,13 @@ export default function App() {
   const paperDownloadSeqRef = useRef(0);
   const paperDownloadCancellingRef = useRef(false);
   const consoleSeqRef = useRef(0);
+  const consoleCursorRef = useRef<{
+    instanceId: string;
+    runId: number | null;
+    latestSeq: number;
+  } | null>(null);
+  const logFilesSeqRef = useRef(0);
+  const logContentSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   const [bridgeState, setBridgeState] = useState<RuntimeBridgeState>(() => ({
@@ -282,6 +309,23 @@ export default function App() {
       error: null,
     }));
 
+  const [logFilesState, setLogFilesState] = useState<InstanceLogFilesState>(
+    () => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    }),
+  );
+
+  const [logContentState, setLogContentState] =
+    useState<InstanceLogContentState>(() => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    }));
+
   const serverConfigSeqRef = useRef(0);
   const [serverConfigState, setServerConfigState] =
     useState<ServerConfigLoadState>(() => ({
@@ -315,6 +359,15 @@ export default function App() {
   const [startupConfigActionError, setStartupConfigActionError] = useState<
     string | null
   >(null);
+
+  const playerAdminSeqRef = useRef(0);
+  const [playerAdminState, setPlayerAdminState] =
+    useState<PlayerAdminSnapshotState>(() => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
 
   const [pendingSectionSwitch, setPendingSectionSwitch] =
     useState<WorkspaceSectionId | null>(null);
@@ -547,15 +600,89 @@ export default function App() {
       if (!mountedRef.current || seq !== consoleSeqRef.current) {
         return;
       }
-      setInstanceConsoleState(next);
       if (next.report) {
+        if (next.report.instanceId !== instanceId) {
+          return;
+        }
+        consoleCursorRef.current = {
+          instanceId: next.report.instanceId,
+          runId: next.report.runId ?? null,
+          latestSeq: next.report.latestSeq ?? 0,
+        };
+        setInstanceConsoleState((prev) => ({
+          ...next,
+          report: mergeIncrementalConsoleReport(
+            prev.report?.instanceId === next.report!.instanceId
+              ? prev.report
+              : null,
+            next.report!,
+          ),
+        }));
         syncInstanceLifecycleInState(
           next.report.instanceId,
           next.report.lifecycleState,
         );
+      } else {
+        setInstanceConsoleState(next);
       }
     },
     [syncInstanceLifecycleInState],
+  );
+
+  const handleSendServerCommand = useCallback(
+    async (
+      instanceId: string,
+      command: string,
+      expectedRunId: number | null,
+    ) => {
+      return sendServerConsoleCommand(instanceId, command, expectedRunId);
+    },
+    [],
+  );
+
+  const handleRefreshLogFiles = useCallback(async (instanceId: string) => {
+    const seq = ++logFilesSeqRef.current;
+    setLogFilesState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await fetchInstanceLogFiles(instanceId);
+    if (!mountedRef.current || seq !== logFilesSeqRef.current) {
+      return;
+    }
+    if (next.report && next.report.instanceId !== instanceId) {
+      return;
+    }
+    setLogFilesState(next);
+  }, []);
+
+  const handleReadLogFile = useCallback(
+    async (
+      instanceId: string,
+      fileName: string,
+      offsetBytes: number | null,
+    ) => {
+      const seq = ++logContentSeqRef.current;
+      setLogContentState((prev) => ({
+        ...prev,
+        loading: true,
+        error: null,
+      }));
+      const next = await readInstanceLogFile({
+        instanceId,
+        fileName,
+        offsetBytes,
+      });
+      if (!mountedRef.current || seq !== logContentSeqRef.current) {
+        return;
+      }
+      if (next.report && next.report.instanceId !== instanceId) {
+        return;
+      }
+      setLogContentState(next);
+    },
+    [],
   );
 
   const handleReloadServerConfig = useCallback(async (instanceId: string) => {
@@ -702,9 +829,169 @@ export default function App() {
     [],
   );
 
+  const handleRefreshPlayerAdmin = useCallback(
+    async (instanceId: string, refreshOnline: boolean) => {
+      const seq = ++playerAdminSeqRef.current;
+      setPlayerAdminState((prev) => ({
+        ...prev,
+        loading: true,
+        error: null,
+      }));
+      const next = await fetchPlayerAdminSnapshot(instanceId, refreshOnline);
+      if (!mountedRef.current || seq !== playerAdminSeqRef.current) {
+        return;
+      }
+      if (next.snapshot && next.snapshot.instanceId !== instanceId) {
+        return;
+      }
+      setPlayerAdminState(next);
+    },
+    [],
+  );
+
+  const handleQueryOnlinePlayers = useCallback(
+    async (instanceId: string, expectedRunId: number | null) => {
+      const seq = ++playerAdminSeqRef.current;
+      setPlayerAdminState((prev) => ({
+        ...prev,
+        loading: true,
+        error: null,
+      }));
+      const next = await queryOnlinePlayers(instanceId, expectedRunId);
+      if (!mountedRef.current || seq !== playerAdminSeqRef.current) {
+        return;
+      }
+      if (next.snapshot && next.snapshot.instanceId !== instanceId) {
+        return;
+      }
+      setPlayerAdminState(next);
+    },
+    [],
+  );
+
+  const handleManageWhitelist = useCallback(
+    async (payload: {
+      instanceId: string;
+      action: WhitelistActionKind;
+      playerName: string;
+      playerUuid?: string | null;
+      expectedRunId?: number | null;
+      expectedFileSha256?: string | null;
+      userConfirmed: boolean;
+    }) => {
+      const seq = ++playerAdminSeqRef.current;
+      const outcome = await manageWhitelist(payload);
+      if (
+        mountedRef.current &&
+        seq === playerAdminSeqRef.current &&
+        outcome.result &&
+        outcome.result.snapshot.instanceId === payload.instanceId
+      ) {
+        setPlayerAdminState({
+          mode: outcome.mode,
+          loading: false,
+          snapshot: outcome.result.snapshot,
+          error: null,
+        });
+      }
+      return outcome;
+    },
+    [],
+  );
+
+  const handleManageOperator = useCallback(
+    async (payload: {
+      instanceId: string;
+      action: OperatorActionKind;
+      playerName: string;
+      playerUuid?: string | null;
+      expectedRunId?: number | null;
+      expectedFileSha256?: string | null;
+      userConfirmed: boolean;
+    }) => {
+      const seq = ++playerAdminSeqRef.current;
+      const outcome = await manageOperator(payload);
+      if (
+        mountedRef.current &&
+        seq === playerAdminSeqRef.current &&
+        outcome.result &&
+        outcome.result.snapshot.instanceId === payload.instanceId
+      ) {
+        setPlayerAdminState({
+          mode: outcome.mode,
+          loading: false,
+          snapshot: outcome.result.snapshot,
+          error: null,
+        });
+      }
+      return outcome;
+    },
+    [],
+  );
+
+  const handleKickPlayer = useCallback(
+    async (payload: {
+      instanceId: string;
+      playerName: string;
+      reason?: string | null;
+      expectedRunId?: number | null;
+      userConfirmed: boolean;
+    }) => {
+      const seq = ++playerAdminSeqRef.current;
+      const outcome = await kickOnlinePlayer(payload);
+      if (
+        mountedRef.current &&
+        seq === playerAdminSeqRef.current &&
+        outcome.result &&
+        outcome.result.snapshot.instanceId === payload.instanceId
+      ) {
+        setPlayerAdminState({
+          mode: outcome.mode,
+          loading: false,
+          snapshot: outcome.result.snapshot,
+          error: null,
+        });
+      }
+      return outcome;
+    },
+    [],
+  );
+
+  const handleManageBan = useCallback(
+    async (payload: {
+      instanceId: string;
+      action: BanActionKind;
+      playerName: string;
+      playerUuid?: string | null;
+      reason?: string | null;
+      expectedRunId?: number | null;
+      expectedFileSha256?: string | null;
+      userConfirmed: boolean;
+    }) => {
+      const seq = ++playerAdminSeqRef.current;
+      const outcome = await managePlayerBan(payload);
+      if (
+        mountedRef.current &&
+        seq === playerAdminSeqRef.current &&
+        outcome.result &&
+        outcome.result.snapshot.instanceId === payload.instanceId
+      ) {
+        setPlayerAdminState({
+          mode: outcome.mode,
+          loading: false,
+          snapshot: outcome.result.snapshot,
+          error: null,
+        });
+      }
+      return outcome;
+    },
+    [],
+  );
+
   useEffect(() => {
     serverConfigSeqRef.current += 1;
     startupConfigSeqRef.current += 1;
+    playerAdminSeqRef.current += 1;
     setServerConfigSaving(false);
     setServerConfigRestoring(false);
     setServerConfigLastSave(null);
@@ -726,7 +1013,23 @@ export default function App() {
       snapshot: null,
       error: null,
     }));
+    setPlayerAdminState((paPrev) => ({
+      ...paPrev,
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
   }, [selectedLifecycleInstanceId]);
+
+  useEffect(() => {
+    if (
+      activeSectionId === 'players' &&
+      selectedLifecycleInstanceId &&
+      isTauriRuntime()
+    ) {
+      void handleRefreshPlayerAdmin(selectedLifecycleInstanceId, false);
+    }
+  }, [activeSectionId, handleRefreshPlayerAdmin, selectedLifecycleInstanceId]);
 
   const handleSelectSection = useCallback(
     (nextSectionId: WorkspaceSectionId) => {
@@ -1367,9 +1670,24 @@ export default function App() {
 
   // Refresh selected instance lifecycle, console, and any in-flight PaperMC download when selection changes.
   useEffect(() => {
+    logFilesSeqRef.current += 1;
+    logContentSeqRef.current += 1;
+    setLogFilesState({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    });
+    setLogContentState({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    });
     if (!selectedLifecycleInstanceId) {
       lifecycleSeqRef.current += 1;
       consoleSeqRef.current += 1;
+      consoleCursorRef.current = null;
       setInstanceLifecycleState({
         mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
         loading: false,
@@ -1386,6 +1704,7 @@ export default function App() {
       return;
     }
 
+    consoleCursorRef.current = null;
     void refreshInstanceLifecycle(selectedLifecycleInstanceId);
     void refreshInstanceConsole(selectedLifecycleInstanceId);
 
@@ -1523,9 +1842,18 @@ export default function App() {
       // Start/Stop/ForceStop mutation is never cancelled by a background poll.
       const lifeSeqAtPoll = lifecycleSeqRef.current;
       const conSeqAtPoll = consoleSeqRef.current;
+      const cursor =
+        consoleCursorRef.current &&
+        consoleCursorRef.current.instanceId === targetId
+          ? consoleCursorRef.current
+          : null;
+      const consoleOptions =
+        cursor && cursor.runId !== null
+          ? { sinceSeq: cursor.latestSeq, runId: cursor.runId }
+          : undefined;
       void Promise.all([
         fetchInstanceLifecycleStatus(targetId),
-        fetchInstanceConsoleOutput(targetId),
+        fetchInstanceConsoleOutput(targetId, undefined, consoleOptions),
       ])
         .then(([lifeRes, consoleRes]) => {
           if (!mountedRef.current || effectCancelled) {
@@ -1562,9 +1890,25 @@ export default function App() {
             conCurrent &&
             (!consoleRes.report || consoleRes.report.instanceId === targetId)
           ) {
-            setInstanceConsoleState((prev) =>
-              consoleRes.error && !consoleRes.report ? prev : consoleRes,
-            );
+            if (consoleRes.report) {
+              const incomingReport = consoleRes.report;
+              consoleCursorRef.current = {
+                instanceId: incomingReport.instanceId,
+                runId: incomingReport.runId ?? null,
+                latestSeq: incomingReport.latestSeq ?? 0,
+              };
+              setInstanceConsoleState((prev) => ({
+                ...consoleRes,
+                report: mergeIncrementalConsoleReport(
+                  prev.report?.instanceId === incomingReport.instanceId
+                    ? prev.report
+                    : null,
+                  incomingReport,
+                ),
+              }));
+            } else if (!consoleRes.error) {
+              setInstanceConsoleState(consoleRes);
+            }
           }
         })
         .finally(() => {
@@ -1867,6 +2211,46 @@ export default function App() {
               onScanJava={runJavaScan}
               onOpenJavaInstaller={() => setJavaInstallerModalOpen(true)}
               onSelectSection={handleSelectSection}
+            />
+          ) : activeSection.id === 'console' ? (
+            <ServerConsoleView
+              section={activeSection}
+              instancesState={instancesState}
+              selectedInstanceId={selectedLifecycleInstanceId}
+              lifecycleState={instanceLifecycleState}
+              consoleState={instanceConsoleState}
+              logFilesState={logFilesState}
+              logContentState={logContentState}
+              onSelectInstance={handleSelectInstanceForLifecycle}
+              onStartServer={handleStartServer}
+              onStopServer={handleStopServer}
+              onForceStopServer={handleForceStopServer}
+              onRefreshConsole={(id) => void refreshInstanceConsole(id)}
+              onSendCommand={handleSendServerCommand}
+              onRefreshLogFiles={(id) => void handleRefreshLogFiles(id)}
+              onReadLogFile={(id, fileName, offsetBytes) =>
+                void handleReadLogFile(id, fileName, offsetBytes)
+              }
+              onOpenInstances={() => handleSelectSection('instances')}
+            />
+          ) : activeSection.id === 'players' ? (
+            <PlayerAdminView
+              section={activeSection}
+              instancesState={instancesState}
+              selectedInstanceId={selectedLifecycleInstanceId}
+              playerState={playerAdminState}
+              onSelectInstance={handleSelectInstanceForLifecycle}
+              onRefreshSnapshot={(id, refreshOnline) =>
+                void handleRefreshPlayerAdmin(id, refreshOnline)
+              }
+              onQueryOnline={(id, runId) =>
+                void handleQueryOnlinePlayers(id, runId)
+              }
+              onManageWhitelist={handleManageWhitelist}
+              onManageOperator={handleManageOperator}
+              onKickPlayer={handleKickPlayer}
+              onManageBan={handleManageBan}
+              onOpenInstances={() => handleSelectSection('instances')}
             />
           ) : (
             <PlannedModuleView

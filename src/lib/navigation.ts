@@ -86,18 +86,14 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'console',
     label: 'Server Console',
     group: 'management',
-    stageLabel: 'Planned module',
-    implemented: false,
+    stageLabel: 'Stage 11 · Active Module',
+    implemented: true,
     summary:
-      'Inspect live server stdout/stderr logs and send validated commands to a running instance.',
-    emptyStateTitle: 'Live server console is not yet implemented',
+      'Stream live PaperMC stdout/stderr output with ANSI formatting, search, pause, display clear, direct stdin command submission, and bounded historical log viewing.',
+    emptyStateTitle: 'No server instance selected',
     emptyStateDescription:
-      'Real-time console streaming and RCON command dispatch will become available after server process management is implemented.',
-    prerequisites: [
-      'Managed PaperMC process execution',
-      'Structured stdout/stderr log streaming from Rust',
-      'Authenticated local RCON communication',
-    ],
+      'Select or create a PaperMC server instance to inspect live console output and historical log files.',
+    prerequisites: [],
   },
   {
     id: 'configuration',
@@ -120,17 +116,14 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'players',
     label: 'Player Management',
     group: 'management',
-    stageLabel: 'Planned module',
-    implemented: false,
+    stageLabel: 'Stage 12 · Active Module',
+    implemented: true,
     summary:
-      'Manage active players, operators, whitelists, and server bans through safe controls.',
-    emptyStateTitle: 'Player administration is not yet implemented',
+      'Inspect online players, manage whitelist, operators, kicks, and bans safely using live PaperMC commands or verified offline JSON editing.',
+    emptyStateTitle: 'No server instance selected',
     emptyStateDescription:
-      'Whitelist, operator, and ban list controls will connect to server JSON files and RCON once core server management is active.',
-    prerequisites: [
-      'Running server process or RCON connection',
-      'Safe reading and updating of ops.json, whitelist.json, and ban lists',
-    ],
+      'Select or create a PaperMC server instance to inspect online players, whitelist entries, operators, bans, and local player history.',
+    prerequisites: [],
   },
   {
     id: 'backups',

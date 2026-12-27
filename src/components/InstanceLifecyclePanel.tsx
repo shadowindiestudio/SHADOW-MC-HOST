@@ -39,6 +39,7 @@ import {
   PaperVersionDetailsState,
   StartPaperDownloadPayload,
 } from '../lib/tauriBridge';
+import { AnsiText } from './AnsiText';
 
 interface InstanceLifecyclePanelProps {
   mode: 'tauri-desktop' | 'browser-preview';
@@ -60,6 +61,7 @@ interface InstanceLifecyclePanelProps {
     confirmForceStop: boolean,
   ) => Promise<void>;
   onRefreshConsole: (instanceId: string) => void;
+  onOpenConsole?: () => void;
   onScanJava: () => void;
   onOpenJavaInstaller: () => void;
 }
@@ -85,6 +87,7 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
   onStopServer,
   onForceStopServer,
   onRefreshConsole,
+  onOpenConsole,
   onScanJava,
   onOpenJavaInstaller,
 }) => {
@@ -866,6 +869,15 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
               >
                 Refresh Log
               </button>
+              {onOpenConsole && (
+                <button
+                  type="button"
+                  onClick={onOpenConsole}
+                  className="px-2 py-0.5 rounded-[3px] bg-[#171A1E] hover:bg-[#22272D] text-[#3FB950] border border-[#2C4A34]"
+                >
+                  Open Full Console
+                </button>
+              )}
             </div>
           </div>
 
@@ -895,7 +907,9 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
                   <span className="text-[#707984] mr-2">
                     [{entry.stream.toUpperCase()}]
                   </span>
-                  <span>{entry.line}</span>
+                  <span>
+                    <AnsiText text={entry.line} />
+                  </span>
                 </div>
               ))
             )}

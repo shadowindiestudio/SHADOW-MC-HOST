@@ -48,9 +48,19 @@ use crate::startup_config::{
 };
 use crate::server_lifecycle::{
     accept_instance_eula_in_dir, get_instance_lifecycle_snapshot_in_dir,
-    initialize_server_instance_in_dir, reconcile_instance_list_report, AcceptEulaInput,
-    ConsoleOutputReport, ForceStopServerInput, InstanceLifecycleSnapshot, PaperDownloadProgress,
+    initialize_server_instance_in_dir, list_instance_log_files_in_dir,
+    read_instance_log_file_in_dir, reconcile_instance_list_report, AcceptEulaInput,
+    ConsoleOutputReport, ForceStopServerInput, GetConsoleOutputInput, InstanceLifecycleSnapshot,
+    InstanceLogContentReport, InstanceLogFilesReport, PaperDownloadProgress,
+    ReadInstanceLogFileInput, SendServerCommandInput, SendServerCommandResult,
     ServerDownloadManager, ServerProcessManager, StartPaperDownloadInput,
+};
+use crate::player_admin::{
+    get_player_admin_snapshot_in_dir, kick_online_player_in_dir, manage_operator_in_dir,
+    manage_player_ban_in_dir, manage_whitelist_in_dir, query_online_players_in_dir,
+    GetPlayerAdminSnapshotInput, KickOnlinePlayerInput, ManageOperatorInput,
+    ManagePlayerBanInput, ManageWhitelistInput, PlayerActionResult, PlayerAdminSnapshot,
+    QueryOnlinePlayersInput,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
@@ -561,7 +571,7 @@ pub async fn get_instance_console_output(
     app: AppHandle,
     cache: State<'_, PaperCacheState>,
     process_manager: State<'_, ServerProcessManager>,
-    input: InstanceIdInput,
+    input: GetConsoleOutputInput,
 ) -> AppResult<ConsoleOutputReport> {
     let data_dir = resolve_app_data_dir(&app)?;
     let is_active = process_manager.is_instance_active(input.instance_id.trim());
@@ -572,11 +582,50 @@ pub async fn get_instance_console_output(
     };
     let pm = process_manager.inner().clone();
     let instance_id = input.instance_id;
+    let since_seq = input.since_seq;
+    let run_id = input.run_id;
     tauri::async_runtime::spawn_blocking(move || {
-        pm.get_console_output(&data_dir, &instance_id, min_java)
+        pm.get_console_output_since(&data_dir, &instance_id, min_java, since_seq, run_id)
     })
     .await
     .map_err(|err| AppError::Internal(format!("Console output task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn send_server_command(
+    process_manager: State<'_, ServerProcessManager>,
+    input: SendServerCommandInput,
+) -> AppResult<SendServerCommandResult> {
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pm.send_server_command(&input.instance_id, &input.command, input.expected_run_id)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Server command task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn list_instance_log_files(
+    app: AppHandle,
+    input: InstanceIdInput,
+) -> AppResult<InstanceLogFilesReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        list_instance_log_files_in_dir(&data_dir, &input.instance_id)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Log file list task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn read_instance_log_file(
+    app: AppHandle,
+    input: ReadInstanceLogFileInput,
+) -> AppResult<InstanceLogContentReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || read_instance_log_file_in_dir(&data_dir, input))
+        .await
+        .map_err(|err| AppError::Internal(format!("Log file read task failed: {err}")))?
 }
 
 #[tauri::command]
@@ -672,3 +721,87 @@ pub async fn save_instance_startup_config(
     .await
     .map_err(|err| AppError::Internal(format!("Startup config save task failed: {err}")))?
 }
+
+#[tauri::command]
+pub async fn get_player_admin_snapshot(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: GetPlayerAdminSnapshotInput,
+) -> AppResult<PlayerAdminSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    let refresh_online = input.refresh_online.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        get_player_admin_snapshot_in_dir(&data_dir, &input.instance_id, &pm, refresh_online)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Player administration snapshot failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn query_online_players(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: QueryOnlinePlayersInput,
+) -> AppResult<PlayerAdminSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        query_online_players_in_dir(&data_dir, input, &pm)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Online player query failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn manage_whitelist(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: ManageWhitelistInput,
+) -> AppResult<PlayerActionResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || manage_whitelist_in_dir(&data_dir, input, &pm))
+        .await
+        .map_err(|err| AppError::Internal(format!("Whitelist update task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn manage_operator(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: ManageOperatorInput,
+) -> AppResult<PlayerActionResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || manage_operator_in_dir(&data_dir, input, &pm))
+        .await
+        .map_err(|err| AppError::Internal(format!("Operator update task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn kick_online_player(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: KickOnlinePlayerInput,
+) -> AppResult<PlayerActionResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || kick_online_player_in_dir(&data_dir, input, &pm))
+        .await
+        .map_err(|err| AppError::Internal(format!("Kick player task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn manage_player_ban(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: ManagePlayerBanInput,
+) -> AppResult<PlayerActionResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || manage_player_ban_in_dir(&data_dir, input, &pm))
+        .await
+        .map_err(|err| AppError::Internal(format!("Ban management task failed: {err}")))?
+}
+
