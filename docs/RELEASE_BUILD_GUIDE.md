@@ -49,7 +49,7 @@ What this reads:
 - `build.beforeBuildCommand`: runs `npm run build` and packages `../dist`.
 - Icons from `src-tauri/icons/`.
 
-> **Icon note:** Existing icons in `src-tauri/icons/` are structurally valid placeholders (`icon.ico` currently embeds one 32×32 frame). Replacing them with full multi-resolution icons is deferred to the later visual identity stage.
+> **Icon note:** `src-tauri/icons/` contains the official SHADOW MC HOST icons generated in Part 19 Phase 1 and re-verified in Part 19.1 (`32x32.png`, `128x128.png`, `128x128@2x.png`, and a 7-resolution `icon.ico`: `16, 24, 32, 48, 64, 128, 256`). Native Windows taskbar/Explorer visual verification remains pending, and a proposed dark-taskbar badge variant sits inactive in `brand-assets/variants/`. See `BRAND_ASSET_MANIFEST.md` and `docs/BRAND_GUIDE.md`.
 
 ## 5. Build Output Locations
 

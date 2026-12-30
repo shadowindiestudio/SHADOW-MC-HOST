@@ -1463,7 +1463,7 @@ export default function App() {
     selectedLifecycleInstanceId,
   ]);
 
-  // Gentle 60-second in-app backup schedule check (only while SHADOW is open in Tauri runtime).
+  // Gentle 60-second in-app backup schedule check (only while SHADOW MC HOST is open in Tauri runtime).
   useEffect(() => {
     if (!isTauriRuntime() || !selectedLifecycleInstanceId) {
       return;
@@ -2455,17 +2455,12 @@ export default function App() {
   if (profileState.loading) {
     return (
       <div className="min-h-screen w-full bg-[#101214] text-[#E6E8EB] flex items-center justify-center p-6">
-        <div className="w-full max-w-[420px] desktop-panel rounded-[4px] p-5 space-y-2.5">
-          <div className="flex items-center gap-2.5">
-            <BrandMark className="w-7 h-7 shrink-0" />
-            <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-[#E6E8EB]">
-                SHADOW MC HOST
-              </p>
-              <p className="text-[11px] text-[#707984]">
-                Checking local profile &amp; application storage...
-              </p>
-            </div>
+        <div className="w-full max-w-[420px] desktop-panel rounded-[4px] p-5 space-y-3">
+          <div className="space-y-2.5">
+            <BrandMark variant="full" size="md" />
+            <p className="text-[11px] text-[#707984]">
+              Checking local profile &amp; application storage...
+            </p>
           </div>
           <div className="flex items-center gap-2 text-[12px] text-[#9AA3AD] pt-1">
             <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />

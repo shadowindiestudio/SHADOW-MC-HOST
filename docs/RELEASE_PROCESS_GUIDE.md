@@ -1,5 +1,7 @@
 # SHADOW MC HOST — Release Process Guide
 
+> **Related:** [Release Guide](RELEASE_GUIDE.md) · [Release Build Guide](RELEASE_BUILD_GUIDE.md) · [Known Issues](KNOWN_ISSUES.md)
+
 ## 1. Current Repository Status
 
 - **Git metadata:** This workspace currently has **no `.git` directory** and **no GitHub remote URL**. Do not claim commits, tags, CI runs, or GitHub Releases have been published until the project is connected to a real GitHub repository.

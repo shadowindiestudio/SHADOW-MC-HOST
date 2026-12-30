@@ -118,28 +118,34 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       >
         {/* Sidebar Brand Zone */}
         <div
-          className={`h-11 flex items-center border-b border-[#30363D] shrink-0 ${
-            collapsed ? 'justify-center px-1.5' : 'justify-between px-3'
+          className={`flex items-center border-b border-[#30363D] shrink-0 ${
+            collapsed
+              ? 'flex-col justify-center gap-1.5 py-2 px-1.5'
+              : 'h-12 justify-between gap-2 px-2.5'
           }`}
         >
           {!collapsed && (
-            <div className="flex items-center gap-2 min-w-0">
-              <BrandMark className="w-6 h-6 shrink-0" />
-              <span className="text-[13px] font-semibold tracking-[0.02em] text-[#E6E8EB] whitespace-nowrap truncate">
-                SHADOW MC HOST
-              </span>
+            <div className="flex items-center min-w-0">
+              <BrandMark
+                variant="full"
+                size="sm"
+                className="max-w-[172px]"
+              />
             </div>
           )}
 
           {collapsed && (
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              aria-label="Expand navigation sidebar"
-              className="hidden md:flex items-center justify-center w-8 h-8 rounded-[3px] text-[#9AA3AD] hover:text-[#E6E8EB] hover:bg-[#22272D] transition-colors focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
-            >
-              <PanelLeftOpen className="w-4 h-4" />
-            </button>
+            <>
+              <BrandMark variant="symbol" size="sm" decorative />
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                aria-label="Expand navigation sidebar"
+                className="hidden md:flex items-center justify-center w-7 h-7 rounded-[3px] text-[#9AA3AD] hover:text-[#E6E8EB] hover:bg-[#22272D] transition-colors focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            </>
           )}
 
           {!collapsed && (

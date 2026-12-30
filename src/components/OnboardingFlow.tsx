@@ -226,7 +226,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       {/* Desktop Setup Header */}
       <header className="h-11 shrink-0 bg-[#171A1E] border-b border-[#30363D] px-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <BrandMark className="w-6 h-6 shrink-0" />
+          <BrandMark variant="symbol" size="sm" decorative />
           <span className="text-[13px] font-semibold tracking-[0.02em] text-[#E6E8EB] whitespace-nowrap">
             SHADOW MC HOST
           </span>
@@ -390,8 +390,8 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
               </div>
 
               <div className="p-4 sm:p-5 space-y-5">
-                <div className="flex items-start gap-3.5">
-                  <BrandMark className="w-10 h-10 shrink-0" />
+                <div className="space-y-3.5">
+                  <BrandMark variant="full" size="lg" />
                   <div className="space-y-1.5 min-w-0">
                     <h1
                       id="onboarding-welcome-heading"

@@ -757,7 +757,7 @@ export const BackupsView: React.FC<BackupsViewProps> = ({
             <p className="text-[11.5px] text-[#9AA3AD] mt-0.5 font-mono-tabular">
               {snapshot.preferences.scheduleEnabled
                 ? `Next: ${formatEpochTimestamp(snapshot.preferences.nextScheduledEpochMs)}`
-                : 'Runs only while SHADOW is open'}
+                : 'Runs only while SHADOW MC HOST is open'}
             </p>
           </div>
         </div>

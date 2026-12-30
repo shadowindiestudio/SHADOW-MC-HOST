@@ -1,8 +1,9 @@
-# SHADOW MC HOST — Brand Asset Requirements & Inventory (Part 18.2)
+# SHADOW MC HOST — Brand Asset Requirements & Inventory (Part 18.2 · Historical Archive)
 
-> **Status:** Inventory complete. **No final brand artwork was generated or replaced in Part 18.2.**
-> **Next branding step:** Actual logo creation, Windows icon generation, and integration belong to **Part 19 (Branding & Final Visual Assets)** once the project owner supplies or approves master artwork.
-> **Google Drive status:** No Google Drive connector or OAuth session is active in this environment. Use the folder structure below to organize your files manually in Google Drive before Part 19.
+> **Historical notice (superseded in Part 19.1 / 19.2):** This file preserves the **Part 18.2 pre-branding baseline snapshot** taken *before* the owner supplied official artwork. For the **current, active branding state** (verified `public/brand/` SVGs, 7-resolution `icon.ico`, SHA-256 hashes, and usage rules), see **[BRAND_ASSET_MANIFEST.md](BRAND_ASSET_MANIFEST.md)** and **[docs/BRAND_GUIDE.md](docs/BRAND_GUIDE.md)**.
+>
+> **Original Part 18.2 status:** Inventory complete. **No final brand artwork was generated or replaced in Part 18.2.**
+> **Google Drive status:** No Google Drive connector or OAuth session is active in this environment. Use the folder structure below to organize your files manually in Google Drive if desired.
 
 ---
 

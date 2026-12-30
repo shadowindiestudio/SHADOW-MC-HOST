@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   UserCircle2,
 } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 import {
   DEFAULT_LAUNCH_SECTIONS,
   DefaultLaunchSection,
@@ -569,11 +570,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Application Updates (Manual Only in V1)
               </h2>
               <p className="text-[#9AA3AD] leading-relaxed">
-                Automatic in-app updating is not implemented in V1. Check official SHADOW
-                MC HOST releases manually when updating the desktop application.
+                Automatic in-app updating is not implemented in V1. Check official
+                SHADOW MC HOST releases manually when updating the desktop application.
               </p>
             </div>
           </div>
+
+          <section
+            aria-labelledby="about-shadow-mc-host-heading"
+            className="rounded-[4px] border border-[#30363D] bg-[#121518] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-[12px]"
+          >
+            <div className="space-y-2.5 min-w-0">
+              <BrandMark variant="full" size="md" />
+              <div className="space-y-0.5">
+                <h2
+                  id="about-shadow-mc-host-heading"
+                  className="text-[13px] font-semibold text-[#E6E8EB]"
+                >
+                  About SHADOW MC HOST
+                </h2>
+                <p className="text-[#9AA3AD] leading-relaxed max-w-xl">
+                  Local-first Windows 10/11 desktop application for setting up,
+                  configuring, backing up, and managing PaperMC Minecraft Java
+                  Edition servers.
+                </p>
+              </div>
+            </div>
+            <dl className="grid grid-cols-2 sm:grid-cols-1 gap-x-4 gap-y-1 text-[11px] font-mono-tabular shrink-0 border-t sm:border-t-0 sm:border-l border-[#262B31] pt-3 sm:pt-0 sm:pl-4">
+              <div>
+                <dt className="text-[#707984]">Version</dt>
+                <dd className="text-[#E6E8EB]">v0.1.0</dd>
+              </div>
+              <div>
+                <dt className="text-[#707984]">Runtime</dt>
+                <dd className="text-[#E6E8EB]">Rust + Tauri v2</dd>
+              </div>
+              <div>
+                <dt className="text-[#707984]">Target Engine</dt>
+                <dd className="text-[#E6E8EB]">PaperMC</dd>
+              </div>
+            </dl>
+          </section>
         </div>
       )}
 

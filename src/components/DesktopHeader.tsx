@@ -3,6 +3,7 @@ import { Menu, RefreshCw } from 'lucide-react';
 import { WorkspaceSection } from '../lib/navigation';
 import { LocalProfile } from '../lib/profile';
 import { RuntimeBridgeState } from '../lib/tauriBridge';
+import { BrandMark } from './BrandMark';
 import { ProfileAvatarIcon } from './ProfileAvatarIcon';
 
 interface DesktopHeaderProps {
@@ -42,6 +43,12 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 text-[13px] min-w-0">
+          <BrandMark
+            variant="symbol"
+            size="xs"
+            decorative
+            className="hidden sm:inline-flex"
+          />
           <span className="text-[#707984] whitespace-nowrap hidden sm:inline">
             SHADOW MC HOST
           </span>

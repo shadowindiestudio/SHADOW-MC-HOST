@@ -1,6 +1,8 @@
 # SHADOW MC HOST — Windows Installation Guide
 
 > **Release status notice:** Native Windows installer testing has **not yet been completed** on Windows 10/11 hardware. Current packaging is configured for **unsigned** builds.
+>
+> **Full guides:** [Installation Guide](INSTALLATION.md) · [First Launch Guide](FIRST_LAUNCH.md) · [Known Issues](KNOWN_ISSUES.md)
 
 ## 1. Supported Operating Systems
 

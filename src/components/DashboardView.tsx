@@ -28,6 +28,7 @@ import {
   ServerInstancesState,
   SystemReadinessState,
 } from '../lib/tauriBridge';
+import { BrandMark } from './BrandMark';
 import { ProfileAvatarIcon } from './ProfileAvatarIcon';
 
 interface DashboardViewProps {
@@ -129,6 +130,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             server setup, runtime validation, and lifecycle management.
           </p>
         </div>
+        <BrandMark
+          variant="full"
+          size="md"
+          decorative
+          className="hidden sm:inline-flex self-start sm:self-center"
+        />
       </section>
 
       {/* 4-Cell Real Status Summary Strip */}
