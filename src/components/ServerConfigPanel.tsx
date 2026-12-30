@@ -475,9 +475,9 @@ export const ServerConfigPanel: React.FC<ServerConfigPanelProps> = ({
               </div>
             </div>
             <div className="pt-2 border-t border-[#262B31] text-[11px] text-[#707984]">
-              Stage 08 covers local <span className="font-mono-tabular">server.properties</span>{' '}
-              editing with automatic non-overwriting backups. Networking, port forwarding, and
-              remote access tools are intentionally excluded.
+              This tab manages local <span className="font-mono-tabular">server.properties</span>{' '}
+              editing with automatic non-overwriting backups. Read-only connection guidance is
+              available in the Connectivity Assistant module.
             </div>
           </div>
         )}

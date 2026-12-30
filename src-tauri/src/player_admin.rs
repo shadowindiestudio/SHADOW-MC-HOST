@@ -887,11 +887,21 @@ fn write_json_array_offline_safely(
                     let _ = fs::remove_file(&rollback);
                 }
                 Err(swap_err) => {
-                    let _ = fs::rename(&rollback, &dest_path);
                     let _ = fs::remove_file(&tmp_path);
-                    return Err(AppError::Internal(format!(
-                        "Could not replace {file_name}; original file restored: {swap_err}"
-                    )));
+                    return match fs::rename(&rollback, &dest_path) {
+                        Ok(()) => Err(AppError::FileAccess(format!(
+                            "Could not replace {file_name}; original file restored: {swap_err}"
+                        ))),
+                        Err(restore_err) => {
+                            let rb_name = rollback
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "playerperm-rollback.bak".to_string());
+                            Err(AppError::RecoveryRequired(format!(
+                                "Could not replace {file_name} ({swap_err}) and automatic rollback restoration failed ({restore_err}). Original file was preserved as '{rb_name}'."
+                            )))
+                        }
+                    };
                 }
             }
         }

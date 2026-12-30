@@ -62,6 +62,10 @@ use crate::player_admin::{
     ManagePlayerBanInput, ManageWhitelistInput, PlayerActionResult, PlayerAdminSnapshot,
     QueryOnlinePlayersInput,
 };
+use crate::connectivity::{
+    get_network_connectivity_snapshot_in_dir, GetNetworkConnectivitySnapshotInput,
+    NetworkConnectivitySnapshot,
+};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 
@@ -299,23 +303,34 @@ pub async fn update_server_instance(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: UpdateServerInstanceInput,
 ) -> AppResult<ServerInstanceMutationResult> {
     let valid_id = validate_instance_id(&input.instance_id)?;
-    if process_manager.is_instance_active(&valid_id) {
-        return Err(AppError::InvalidInput(
-            "Stop the server instance before editing its settings.".to_string(),
-        ));
-    }
-    if download_manager.is_instance_downloading(&valid_id) {
-        return Err(AppError::InvalidInput(
-            "Wait for the PaperMC download to complete before editing this instance.".to_string(),
-        ));
-    }
     let data_dir = resolve_app_data_dir(&app)?;
-    let mut result = update_server_instance_in_dir(&data_dir, input)?;
-    reconcile_instance_list_report(&data_dir, &mut result.report, process_manager.inner());
-    Ok(result)
+    let pm = process_manager.inner().clone();
+    let dm = download_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard =
+            ops.try_acquire_instance_mutation(&valid_id, "editing instance settings")?;
+        if pm.is_instance_active(&valid_id) {
+            return Err(AppError::Conflict(
+                "Stop the server instance before editing its settings.".to_string(),
+            ));
+        }
+        if dm.is_instance_downloading(&valid_id) {
+            return Err(AppError::Conflict(
+                "Wait for the PaperMC download to complete before editing this instance."
+                    .to_string(),
+            ));
+        }
+        let mut result = update_server_instance_in_dir(&data_dir, input)?;
+        reconcile_instance_list_report(&data_dir, &mut result.report, &pm);
+        Ok(result)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Instance update task failed: {err}")))?
 }
 
 #[tauri::command]
@@ -323,23 +338,33 @@ pub async fn delete_server_instance(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: DeleteServerInstanceInput,
 ) -> AppResult<DeleteServerInstanceResult> {
     let valid_id = validate_instance_id(&input.instance_id)?;
-    if process_manager.is_instance_active(&valid_id) {
-        return Err(AppError::InvalidInput(
-            "Stop the server instance before deleting its folder.".to_string(),
-        ));
-    }
-    if download_manager.is_instance_downloading(&valid_id) {
-        return Err(AppError::InvalidInput(
-            "Cancel or wait for the PaperMC download before deleting this instance.".to_string(),
-        ));
-    }
     let data_dir = resolve_app_data_dir(&app)?;
-    let mut result = delete_server_instance_in_dir(&data_dir, input)?;
-    reconcile_instance_list_report(&data_dir, &mut result.report, process_manager.inner());
-    Ok(result)
+    let pm = process_manager.inner().clone();
+    let dm = download_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard = ops.try_acquire_instance_mutation(&valid_id, "deleting the instance")?;
+        if pm.is_instance_active(&valid_id) {
+            return Err(AppError::Conflict(
+                "Stop the server instance before deleting its folder.".to_string(),
+            ));
+        }
+        if dm.is_instance_downloading(&valid_id) {
+            return Err(AppError::Conflict(
+                "Cancel or wait for the PaperMC download before deleting this instance."
+                    .to_string(),
+            ));
+        }
+        let mut result = delete_server_instance_in_dir(&data_dir, input)?;
+        reconcile_instance_list_report(&data_dir, &mut result.report, &pm);
+        Ok(result)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Instance deletion task failed: {err}")))?
 }
 
 #[tauri::command]
@@ -359,12 +384,35 @@ pub async fn open_instance_folder(
 pub async fn recover_instance_metadata(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: InstanceIdInput,
 ) -> AppResult<ServerInstanceMutationResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
-    let mut result = recover_instance_metadata_in_dir(&data_dir, &input.instance_id)?;
-    reconcile_instance_list_report(&data_dir, &mut result.report, process_manager.inner());
-    Ok(result)
+    let pm = process_manager.inner().clone();
+    let dm = download_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard =
+            ops.try_acquire_instance_mutation(&valid_id, "recovering instance metadata")?;
+        if pm.is_instance_active(&valid_id) {
+            return Err(AppError::Conflict(
+                "Stop the server instance before recovering its metadata.".to_string(),
+            ));
+        }
+        if dm.is_instance_downloading(&valid_id) {
+            return Err(AppError::Conflict(
+                "Wait for the PaperMC download to complete before recovering metadata."
+                    .to_string(),
+            ));
+        }
+        let mut result = recover_instance_metadata_in_dir(&data_dir, &valid_id)?;
+        reconcile_instance_list_report(&data_dir, &mut result.report, &pm);
+        Ok(result)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Instance metadata recovery task failed: {err}")))?
 }
 
 async fn resolve_instance_minimum_java(
@@ -434,11 +482,21 @@ pub async fn start_papermc_server_download(
     cache: State<'_, PaperCacheState>,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: StartPaperDownloadInput,
 ) -> AppResult<PaperDownloadProgress> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
+    let op_lease =
+        backup_ops.try_acquire_instance_mutation(&valid_id, "downloading PaperMC server JAR")?;
     let data_dir = resolve_app_data_dir(&app)?;
     download_manager
-        .start_download(data_dir, &cache, process_manager.inner(), input)
+        .start_download(
+            data_dir,
+            &cache,
+            process_manager.inner(),
+            input,
+            Some(op_lease),
+        )
         .await
 }
 
@@ -464,27 +522,31 @@ pub async fn accept_instance_eula(
     cache: State<'_, PaperCacheState>,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: AcceptEulaInput,
 ) -> AppResult<InstanceLifecycleSnapshot> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
     let data_dir_accept = data_dir.clone();
     let pm_accept = process_manager.inner().clone();
     let dm_accept = download_manager.inner().clone();
-    let instance_id = input.instance_id;
+    let ops = backup_ops.inner().clone();
     let accepted = input.accepted;
     tauri::async_runtime::spawn_blocking({
-        let instance_id = instance_id.clone();
+        let instance_id = valid_id.clone();
         move || {
+            let _op_guard =
+                ops.try_acquire_instance_mutation(&instance_id, "updating eula.txt")?;
             accept_instance_eula_in_dir(&data_dir_accept, &instance_id, accepted, &pm_accept, &dm_accept)
         }
     })
     .await
     .map_err(|err| AppError::Internal(format!("EULA update task failed: {err}")))??;
-    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &instance_id, false).await?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &valid_id, false).await?;
     let pm = process_manager.inner().clone();
     let dm = download_manager.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        get_instance_lifecycle_snapshot_in_dir(&data_dir, &instance_id, min_java, &pm, Some(&dm))
+        get_instance_lifecycle_snapshot_in_dir(&data_dir, &valid_id, min_java, &pm, Some(&dm))
     })
     .await
     .map_err(|err| AppError::Internal(format!("Lifecycle status task failed: {err}")))?
@@ -496,16 +558,20 @@ pub async fn initialize_server_instance(
     cache: State<'_, PaperCacheState>,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: InstanceIdInput,
 ) -> AppResult<InstanceLifecycleSnapshot> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
-    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, false).await?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &valid_id, false).await?;
     let pm = process_manager.inner().clone();
     let dm = download_manager.inner().clone();
-    let instance_id = input.instance_id;
+    let ops = backup_ops.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        initialize_server_instance_in_dir(&data_dir, &instance_id, min_java, &pm, &dm)?;
-        get_instance_lifecycle_snapshot_in_dir(&data_dir, &instance_id, min_java, &pm, Some(&dm))
+        let _op_guard =
+            ops.try_acquire_instance_mutation(&valid_id, "initializing server files")?;
+        initialize_server_instance_in_dir(&data_dir, &valid_id, min_java, &pm, &dm)?;
+        get_instance_lifecycle_snapshot_in_dir(&data_dir, &valid_id, min_java, &pm, Some(&dm))
     })
     .await
     .map_err(|err| AppError::Internal(format!("Server initialization task failed: {err}")))?
@@ -517,15 +583,18 @@ pub async fn start_server_instance(
     cache: State<'_, PaperCacheState>,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: InstanceIdInput,
 ) -> AppResult<InstanceLifecycleSnapshot> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
-    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, false).await?;
+    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &valid_id, false).await?;
     let pm = process_manager.inner().clone();
     let dm = download_manager.inner().clone();
-    let instance_id = input.instance_id;
+    let ops = backup_ops.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        pm.start_server_instance(&data_dir, &instance_id, min_java, &dm)
+        let _op_guard = ops.try_acquire_instance_mutation(&valid_id, "starting the server")?;
+        pm.start_server_instance(&data_dir, &valid_id, min_java, &dm)
     })
     .await
     .map_err(|err| AppError::Internal(format!("Server start task failed: {err}")))?
@@ -647,13 +716,19 @@ pub async fn load_server_properties(
 pub async fn save_server_properties(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: SaveServerPropertiesInput,
 ) -> AppResult<SaveServerPropertiesResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || save_server_properties_in_dir(&data_dir, input, &pm))
-        .await
-        .map_err(|err| AppError::Internal(format!("Configuration save task failed: {err}")))?
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard = ops.try_acquire_instance_mutation(&valid_id, "saving server.properties")?;
+        save_server_properties_in_dir(&data_dir, input, &pm)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Configuration save task failed: {err}")))?
 }
 
 #[tauri::command]
@@ -673,11 +748,18 @@ pub async fn list_server_config_backups(
 pub async fn restore_server_properties_backup(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: RestoreServerPropertiesInput,
 ) -> AppResult<RestoreServerPropertiesResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard = ops.try_acquire_instance_mutation(
+            &valid_id,
+            "restoring a server.properties backup",
+        )?;
         restore_server_properties_backup_in_dir(&data_dir, input, &pm)
     })
     .await
@@ -704,18 +786,23 @@ pub async fn save_instance_startup_config(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
     download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: SaveInstanceStartupConfigInput,
 ) -> AppResult<SaveInstanceStartupConfigResult> {
     let valid_id = validate_instance_id(&input.instance_id)?;
-    if download_manager.is_instance_downloading(&valid_id) {
-        return Err(AppError::InvalidInput(
-            "Wait for the PaperMC download to complete before changing startup settings."
-                .to_string(),
-        ));
-    }
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
+    let dm = download_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard =
+            ops.try_acquire_instance_mutation(&valid_id, "changing startup settings")?;
+        if dm.is_instance_downloading(&valid_id) {
+            return Err(AppError::Conflict(
+                "Wait for the PaperMC download to complete before changing startup settings."
+                    .to_string(),
+            ));
+        }
         save_instance_startup_config_in_dir(&data_dir, input, &pm)
     })
     .await
@@ -757,26 +844,38 @@ pub async fn query_online_players(
 pub async fn manage_whitelist(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: ManageWhitelistInput,
 ) -> AppResult<PlayerActionResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manage_whitelist_in_dir(&data_dir, input, &pm))
-        .await
-        .map_err(|err| AppError::Internal(format!("Whitelist update task failed: {err}")))?
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard = ops.try_acquire_instance_mutation(&valid_id, "updating whitelist")?;
+        manage_whitelist_in_dir(&data_dir, input, &pm)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Whitelist update task failed: {err}")))?
 }
 
 #[tauri::command]
 pub async fn manage_operator(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: ManageOperatorInput,
 ) -> AppResult<PlayerActionResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manage_operator_in_dir(&data_dir, input, &pm))
-        .await
-        .map_err(|err| AppError::Internal(format!("Operator update task failed: {err}")))?
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard = ops.try_acquire_instance_mutation(&valid_id, "updating operators")?;
+        manage_operator_in_dir(&data_dir, input, &pm)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Operator update task failed: {err}")))?
 }
 
 #[tauri::command]
@@ -796,12 +895,234 @@ pub async fn kick_online_player(
 pub async fn manage_player_ban(
     app: AppHandle,
     process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
     input: ManagePlayerBanInput,
 ) -> AppResult<PlayerActionResult> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manage_player_ban_in_dir(&data_dir, input, &pm))
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard = ops.try_acquire_instance_mutation(&valid_id, "updating player bans")?;
+        manage_player_ban_in_dir(&data_dir, input, &pm)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Ban management task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn get_network_connectivity_snapshot(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    input: GetNetworkConnectivitySnapshotInput,
+) -> AppResult<NetworkConnectivitySnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        get_network_connectivity_snapshot_in_dir(&data_dir, &input.instance_id, &pm)
+    })
+    .await
+    .map_err(|err| {
+        AppError::Internal(format!("Connectivity diagnostics task failed: {err}"))
+    })?
+}
+
+use crate::backups::{
+    create_backup_in_dir, delete_backup_in_dir, get_backup_details_in_dir,
+    get_backup_overview_in_dir, get_recovery_status_in_dir, restore_backup_in_dir,
+    run_scheduled_backup_in_dir, update_backup_preferences_in_dir, verify_backup_in_dir,
+    BackupDetails, BackupInstanceInput, BackupItemInput, BackupOperationManager,
+    BackupOverviewSnapshot, BackupPreferences, BackupVerificationResult, CreateBackupInput,
+    CreateBackupResult, DeleteBackupInput, DeleteBackupResult, RecoveryStatusReport,
+    RestoreBackupInput, RestoreBackupResult, ScheduledBackupOutcome, UpdateBackupPreferencesInput,
+};
+
+#[tauri::command]
+pub async fn get_backup_overview(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: BackupInstanceInput,
+) -> AppResult<BackupOverviewSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        get_backup_overview_in_dir(&data_dir, &input.instance_id, &pm, &ops)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Backup overview task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn create_instance_backup(
+    app: AppHandle,
+    cache: State<'_, PaperCacheState>,
+    process_manager: State<'_, ServerProcessManager>,
+    download_manager: State<'_, ServerDownloadManager>,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: CreateBackupInput,
+) -> AppResult<CreateBackupResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let min_java =
+        resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, !input.restart_after_backup)
+            .await?;
+    let pm = process_manager.inner().clone();
+    let dm = download_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        create_backup_in_dir(&data_dir, input, min_java, &pm, &dm, &ops)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Backup creation task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn get_backup_details(
+    app: AppHandle,
+    input: BackupItemInput,
+) -> AppResult<BackupDetails> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        get_backup_details_in_dir(&data_dir, &input.instance_id, &input.backup_id)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Backup details task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn verify_instance_backup(
+    app: AppHandle,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: BackupItemInput,
+) -> AppResult<BackupVerificationResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        verify_backup_in_dir(&data_dir, &input.instance_id, &input.backup_id, &ops)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Backup verification task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn delete_instance_backup(
+    app: AppHandle,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: DeleteBackupInput,
+) -> AppResult<DeleteBackupResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || delete_backup_in_dir(&data_dir, input, &ops))
         .await
-        .map_err(|err| AppError::Internal(format!("Ban management task failed: {err}")))?
+        .map_err(|err| AppError::Internal(format!("Backup deletion task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn update_backup_preferences(
+    app: AppHandle,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: UpdateBackupPreferencesInput,
+) -> AppResult<BackupPreferences> {
+    let valid_id = validate_instance_id(&input.instance_id)?;
+    let data_dir = resolve_app_data_dir(&app)?;
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op_guard =
+            ops.try_acquire_instance_mutation(&valid_id, "updating backup preferences")?;
+        update_backup_preferences_in_dir(&data_dir, input)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Update backup preferences task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn run_scheduled_backup(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: BackupInstanceInput,
+) -> AppResult<ScheduledBackupOutcome> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        run_scheduled_backup_in_dir(&data_dir, &input.instance_id, &pm, &ops)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Scheduled backup task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn restore_instance_backup(
+    app: AppHandle,
+    process_manager: State<'_, ServerProcessManager>,
+    backup_ops: State<'_, BackupOperationManager>,
+    input: RestoreBackupInput,
+) -> AppResult<RestoreBackupResult> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    let pm = process_manager.inner().clone();
+    let ops = backup_ops.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || restore_backup_in_dir(&data_dir, input, &pm, &ops))
+        .await
+        .map_err(|err| AppError::Internal(format!("Backup restoration task failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn get_backup_recovery_status(
+    app: AppHandle,
+    input: BackupInstanceInput,
+) -> AppResult<RecoveryStatusReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        get_recovery_status_in_dir(&data_dir, &input.instance_id)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Backup recovery check task failed: {err}")))?
+}
+
+use crate::extensions::{discover_extensions_in_dir, ExtensionDiscoveryReport};
+
+#[tauri::command]
+pub async fn discover_extensions(app: AppHandle) -> AppResult<ExtensionDiscoveryReport> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || discover_extensions_in_dir(&data_dir))
+        .await
+        .map_err(|err| AppError::Internal(format!("Extension discovery task failed: {err}")))
+}
+
+use crate::app_settings::{
+    load_app_settings_from_dir, reset_app_settings_in_dir, save_app_settings_in_dir,
+    AppSettingsSnapshot, ResetAppSettingsInput, SaveAppSettingsInput,
+};
+
+#[tauri::command]
+pub async fn load_app_settings(app: AppHandle) -> AppResult<AppSettingsSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || load_app_settings_from_dir(&data_dir))
+        .await
+        .map_err(|err| AppError::Internal(format!("Application settings load failed: {err}")))
+}
+
+#[tauri::command]
+pub async fn save_app_settings(
+    app: AppHandle,
+    input: SaveAppSettingsInput,
+) -> AppResult<AppSettingsSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || save_app_settings_in_dir(&data_dir, input))
+        .await
+        .map_err(|err| AppError::Internal(format!("Application settings save failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn reset_app_settings(
+    app: AppHandle,
+    input: ResetAppSettingsInput,
+) -> AppResult<AppSettingsSnapshot> {
+    let data_dir = resolve_app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || reset_app_settings_in_dir(&data_dir, input))
+        .await
+        .map_err(|err| AppError::Internal(format!("Application settings reset failed: {err}")))?
 }
 

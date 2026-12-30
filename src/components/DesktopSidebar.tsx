@@ -5,8 +5,10 @@ import {
   Coffee,
   FolderGit2,
   LayoutDashboard,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Puzzle,
   Settings,
   SlidersHorizontal,
   Terminal,
@@ -41,7 +43,9 @@ const SECTION_ICONS: Record<
   console: Terminal,
   configuration: SlidersHorizontal,
   players: Users,
+  connectivity: Network,
   backups: Archive,
+  extensions: Puzzle,
   settings: Settings,
 };
 

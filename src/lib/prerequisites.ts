@@ -1,3 +1,4 @@
+import { sanitizeDiagnosticText } from './errors';
 import {
   JavaInstallation,
   JavaScanReport,
@@ -457,7 +458,10 @@ export function validateJavaInstallJobStatus(
     destinationDirectory: obj.destinationDirectory,
     verifiedInstallation,
     updatedScanReport,
-    errorDetail: obj.errorDetail,
+    errorDetail:
+      obj.errorDetail === null
+        ? null
+        : sanitizeDiagnosticText(obj.errorDetail),
     updatedAtEpochMs: obj.updatedAtEpochMs,
   };
 }

@@ -511,3 +511,22 @@ test('Stage 10 lifecycle and console validators handle readiness, timeout, unexp
   );
 });
 
+test('s16 validatePaperDownloadProgress sanitizes errorDetail before returning to UI', () => {
+  const progress = validatePaperDownloadProgress({
+    operationId: 'paperdl_1',
+    instanceId: 'inst_195a_001_0003',
+    minecraftVersion: '1.21.4',
+    buildId: 120,
+    fileName: 'paper-1.21.4-120.jar',
+    phase: 'failed',
+    bytesDownloaded: 1024,
+    totalBytes: 4096,
+    message: 'PaperMC download or verification failed.',
+    verificationSummary: null,
+    errorDetail: 'HTTP 401 with Authorization: Bearer secret.jwt.token',
+    updatedAtEpochMs: 1734000000000,
+  });
+  assert.ok(progress);
+  assert.doesNotMatch(progress.errorDetail ?? '', /secret\.jwt\.token/);
+  assert.match(progress.errorDetail ?? '', /\[REDACTED\]/);
+});

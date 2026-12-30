@@ -1,6 +1,10 @@
 mod app_info;
+mod app_settings;
+mod backups;
 mod commands;
+mod connectivity;
 pub mod error;
+mod extensions;
 mod java_compatibility;
 mod java_detection;
 mod java_installer;
@@ -14,6 +18,7 @@ mod server_instances;
 mod server_lifecycle;
 mod startup_config;
 
+use backups::BackupOperationManager;
 use java_installer::JavaInstallManager;
 use papermc::PaperCacheState;
 use server_lifecycle::{ServerDownloadManager, ServerProcessManager};
@@ -25,6 +30,7 @@ pub fn run() {
         .manage(JavaInstallManager::default())
         .manage(ServerDownloadManager::default())
         .manage(ServerProcessManager::default())
+        .manage(BackupOperationManager::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_app_foundation_info,
             commands::scan_java_installations,
@@ -74,7 +80,21 @@ pub fn run() {
             commands::manage_whitelist,
             commands::manage_operator,
             commands::kick_online_player,
-            commands::manage_player_ban
+            commands::manage_player_ban,
+            commands::get_network_connectivity_snapshot,
+            commands::get_backup_overview,
+            commands::create_instance_backup,
+            commands::get_backup_details,
+            commands::verify_instance_backup,
+            commands::delete_instance_backup,
+            commands::update_backup_preferences,
+            commands::run_scheduled_backup,
+            commands::restore_instance_backup,
+            commands::get_backup_recovery_status,
+            commands::discover_extensions,
+            commands::load_app_settings,
+            commands::save_app_settings,
+            commands::reset_app_settings
         ])
         .build(tauri::generate_context!())
         .expect("error while building SHADOW MC HOST application");

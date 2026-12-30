@@ -7,3 +7,11 @@ coverage/
 .env*
 !.env.example
 src-tauri/target/
+.playwright-cli/
+release-artifacts/
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.crt

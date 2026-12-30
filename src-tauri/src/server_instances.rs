@@ -6,7 +6,7 @@ use crate::papermc::validate_minecraft_version;
 use crate::startup_config::{validate_startup_config, StartupPreset};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -572,14 +572,14 @@ fn replace_file_safely(instance_dir: &Path, tmp_path: &Path, dest_file: &Path) -
     match fs::rename(tmp_path, dest_file) {
         Ok(()) => Ok(()),
         Err(primary_err) => {
-            let dest_exists = match fs::symlink_metadata(dest_file) {
-                Ok(meta) => meta.is_file(),
+            let dest_is_regular = match fs::symlink_metadata(dest_file) {
+                Ok(meta) => !is_symlink_or_reparse_point(&meta) && meta.is_file(),
                 Err(_) => false,
             };
 
-            if !dest_exists {
+            if !dest_is_regular {
                 let _ = fs::remove_file(tmp_path);
-                return Err(AppError::Internal(format!(
+                return Err(AppError::FileAccess(format!(
                     "Failed saving instance metadata file safely: {primary_err}"
                 )));
             }
@@ -587,7 +587,7 @@ fn replace_file_safely(instance_dir: &Path, tmp_path: &Path, dest_file: &Path) -
             let rollback_path = unique_sibling_path(instance_dir, "rollback");
             if let Err(stage_err) = fs::rename(dest_file, &rollback_path) {
                 let _ = fs::remove_file(tmp_path);
-                return Err(AppError::Internal(format!(
+                return Err(AppError::FileAccess(format!(
                     "Failed preparing existing instance metadata replacement: {stage_err}"
                 )));
             }
@@ -598,11 +598,21 @@ fn replace_file_safely(instance_dir: &Path, tmp_path: &Path, dest_file: &Path) -
                     Ok(())
                 }
                 Err(swap_err) => {
-                    let _ = fs::rename(&rollback_path, dest_file);
                     let _ = fs::remove_file(tmp_path);
-                    Err(AppError::Internal(format!(
-                        "Failed replacing instance metadata file cleanly; original metadata preserved: {swap_err}"
-                    )))
+                    match fs::rename(&rollback_path, dest_file) {
+                        Ok(()) => Err(AppError::FileAccess(format!(
+                            "Failed replacing instance metadata file cleanly; original metadata restored: {swap_err}"
+                        ))),
+                        Err(restore_err) => {
+                            let rb_name = rollback_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "instance.json.rollback".to_string());
+                            Err(AppError::RecoveryRequired(format!(
+                                "Failed replacing instance metadata ({swap_err}) and automatic rollback restoration failed ({restore_err}). Original metadata was preserved as '{rb_name}'."
+                            )))
+                        }
+                    }
                 }
             }
         }
@@ -618,6 +628,14 @@ pub(crate) fn write_instance_record_atomically(
         return Err(AppError::Internal(
             "Refused writing instance metadata outside dedicated instance directory.".to_string(),
         ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(&instance_file) {
+        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+            return Err(AppError::InvalidInput(
+                "Refused overwriting instance.json because target is a symbolic link or non-regular file."
+                    .to_string(),
+            ));
+        }
     }
 
     let serialized = serde_json::to_string_pretty(record).map_err(|err| {
@@ -662,9 +680,34 @@ fn read_record_from_metadata_file(
             "Metadata file exceeds safety size cap ({MAX_INSTANCE_FILE_BYTES} bytes)."
         ));
     }
-    let raw = fs::read_to_string(file_path)
+    let mut file = OpenOptions::new()
+        .read(true)
+        .open(file_path)
+        .map_err(|err| format!("Could not open metadata file: {err}"))?;
+    let meta_after = file
+        .metadata()
+        .map_err(|err| format!("Could not verify metadata file after opening: {err}"))?;
+    if is_symlink_or_reparse_point(&meta_after) || !meta_after.is_file() {
+        return Err(
+            "Metadata file changed to an unsafe or non-regular file while opening.".to_string(),
+        );
+    }
+    if meta_after.len() > MAX_INSTANCE_FILE_BYTES {
+        return Err(format!(
+            "Metadata file exceeds safety size cap ({MAX_INSTANCE_FILE_BYTES} bytes)."
+        ));
+    }
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(MAX_INSTANCE_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
         .map_err(|err| format!("Could not read metadata file: {err}"))?;
-    let record: ServerInstanceRecord = serde_json::from_str(&raw)
+    if (buf.len() as u64) > MAX_INSTANCE_FILE_BYTES {
+        return Err(format!(
+            "Metadata file exceeded safety size cap ({MAX_INSTANCE_FILE_BYTES} bytes) while reading."
+        ));
+    }
+    let record: ServerInstanceRecord = serde_json::from_slice(&buf)
         .map_err(|err| format!("Corrupted instance metadata JSON: {err}"))?;
     validate_record_integrity(&record, folder_name, instance_dir)?;
     Ok(record)

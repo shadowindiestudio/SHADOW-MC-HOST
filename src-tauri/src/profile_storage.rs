@@ -1,7 +1,8 @@
 use crate::error::{AppError, AppResult};
+use crate::java_installer::{is_symlink_or_reparse_point, validate_directory_chain_no_symlinks};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -292,8 +293,12 @@ fn unique_sibling_path(profile_dir: &Path, suffix: &str) -> PathBuf {
 ///
 /// First attempts direct `fs::rename` (which invokes `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`
 /// on Windows). If `profile_file` already exists and direct replacement fails on Windows
-/// due to filesystem/destination-replacement constraints, stages the existing file to a unique
-/// rollback path, moves `tmp_path` into place, and restores the original file if the second move fails.
+/// due to filesystem/destination-replacement constraints, stages the existing regular file to a
+/// unique rollback path, moves `tmp_path` into place, and restores the original file if the second
+/// move fails.
+///
+/// NOTE: On Windows NTFS, the two-step rename fallback is not guaranteed crash-atomic if power is
+/// lost between the two renames (same platform limitation tracked under `S08-005`).
 fn replace_file_safely(
     profile_dir: &Path,
     tmp_path: &Path,
@@ -302,12 +307,12 @@ fn replace_file_safely(
     match fs::rename(tmp_path, profile_file) {
         Ok(()) => Ok(()),
         Err(primary_err) => {
-            let dest_exists = match fs::symlink_metadata(profile_file) {
-                Ok(meta) if meta.is_file() => true,
-                _ => false,
+            let dest_is_regular = match fs::symlink_metadata(profile_file) {
+                Ok(meta) => !is_symlink_or_reparse_point(&meta) && meta.is_file(),
+                Err(_) => false,
             };
 
-            if !dest_exists {
+            if !dest_is_regular {
                 let _ = fs::remove_file(tmp_path);
                 return Err(AppError::Internal(format!(
                     "Failed to save local profile file safely: {primary_err}"
@@ -328,11 +333,21 @@ fn replace_file_safely(
                     Ok(())
                 }
                 Err(swap_err) => {
-                    let _ = fs::rename(&rollback_path, profile_file);
                     let _ = fs::remove_file(tmp_path);
-                    Err(AppError::Internal(format!(
-                        "Failed to replace existing local profile file cleanly; original file preserved: {swap_err}"
-                    )))
+                    match fs::rename(&rollback_path, profile_file) {
+                        Ok(()) => Err(AppError::FileAccess(format!(
+                            "Failed to replace existing local profile file cleanly; original file restored: {swap_err}"
+                        ))),
+                        Err(restore_err) => {
+                            let rb_name = rollback_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "local-profile.json.rollback".to_string());
+                            Err(AppError::RecoveryRequired(format!(
+                                "Failed replacing local profile file ({swap_err}) and automatic rollback restoration failed ({restore_err}). Original file was preserved as '{rb_name}'."
+                            )))
+                        }
+                    }
                 }
             }
         }
@@ -345,6 +360,7 @@ fn write_store_atomically(
     store: &PersistedProfileStore,
 ) -> AppResult<()> {
     validate_loaded_store(store).map_err(AppError::InvalidInput)?;
+    validate_directory_chain_no_symlinks(profile_dir)?;
 
     fs::create_dir_all(profile_dir).map_err(|err| {
         AppError::Internal(format!(
@@ -357,6 +373,15 @@ fn write_store_atomically(
             "Refused to write profile outside dedicated application profile directory."
                 .to_string(),
         ));
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(profile_file) {
+        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+            return Err(AppError::InvalidInput(
+                "Refused to overwrite local profile because target is a symbolic link or non-regular file."
+                    .to_string(),
+            ));
+        }
     }
 
     let serialized = serde_json::to_string_pretty(store)
@@ -390,6 +415,21 @@ fn load_profile_state_unlocked(base_data_dir: &Path) -> StartupProfileState {
     let storage_directory = profile_dir.to_string_lossy().to_string();
     let profile_file_path = profile_file.to_string_lossy().to_string();
 
+    if let Err(err) = validate_directory_chain_no_symlinks(&profile_dir) {
+        return StartupProfileState {
+            status: StartupProfileStatus::Corrupted,
+            schema_version: PROFILE_SCHEMA_VERSION,
+            storage_ready: false,
+            storage_directory,
+            profile_file_path,
+            profile: None,
+            onboarding_draft: None,
+            corruption_error: Some(format!(
+                "Unsafe local profile directory detected: {err}"
+            )),
+        };
+    }
+
     let metadata = match fs::symlink_metadata(&profile_file) {
         Ok(meta) => meta,
         Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -420,7 +460,7 @@ fn load_profile_state_unlocked(base_data_dir: &Path) -> StartupProfileState {
         }
     };
 
-    if !metadata.is_file() {
+    if is_symlink_or_reparse_point(&metadata) || !metadata.is_file() {
         return StartupProfileState {
             status: StartupProfileStatus::Corrupted,
             schema_version: PROFILE_SCHEMA_VERSION,
@@ -451,8 +491,8 @@ fn load_profile_state_unlocked(base_data_dir: &Path) -> StartupProfileState {
         };
     }
 
-    let raw = match fs::read_to_string(&profile_file) {
-        Ok(content) => content,
+    let mut file = match OpenOptions::new().read(true).open(&profile_file) {
+        Ok(f) => f,
         Err(err) => {
             return StartupProfileState {
                 status: StartupProfileStatus::Corrupted,
@@ -463,13 +503,97 @@ fn load_profile_state_unlocked(base_data_dir: &Path) -> StartupProfileState {
                 profile: None,
                 onboarding_draft: None,
                 corruption_error: Some(format!(
-                    "Existing local profile file could not be read: {err}"
+                    "Existing local profile file could not be opened: {err}"
                 )),
             };
         }
     };
 
-    let parsed: PersistedProfileStore = match serde_json::from_str(&raw) {
+    let meta_after = match file.metadata() {
+        Ok(m) => m,
+        Err(err) => {
+            return StartupProfileState {
+                status: StartupProfileStatus::Corrupted,
+                schema_version: PROFILE_SCHEMA_VERSION,
+                storage_ready: false,
+                storage_directory,
+                profile_file_path,
+                profile: None,
+                onboarding_draft: None,
+                corruption_error: Some(format!(
+                    "Existing local profile file metadata could not be verified after opening: {err}"
+                )),
+            };
+        }
+    };
+
+    if is_symlink_or_reparse_point(&meta_after) || !meta_after.is_file() {
+        return StartupProfileState {
+            status: StartupProfileStatus::Corrupted,
+            schema_version: PROFILE_SCHEMA_VERSION,
+            storage_ready: false,
+            storage_directory,
+            profile_file_path,
+            profile: None,
+            onboarding_draft: None,
+            corruption_error: Some(
+                "Local profile path changed to an unsafe or non-regular file while opening and was preserved."
+                    .to_string(),
+            ),
+        };
+    }
+
+    if meta_after.len() > MAX_PROFILE_FILE_BYTES {
+        return StartupProfileState {
+            status: StartupProfileStatus::Corrupted,
+            schema_version: PROFILE_SCHEMA_VERSION,
+            storage_ready: true,
+            storage_directory,
+            profile_file_path,
+            profile: None,
+            onboarding_draft: None,
+            corruption_error: Some(format!(
+                "Local profile file exceeds maximum supported size ({MAX_PROFILE_FILE_BYTES} bytes) and was preserved without overwriting."
+            )),
+        };
+    }
+
+    let mut buf = Vec::new();
+    if let Err(err) = file
+        .by_ref()
+        .take(MAX_PROFILE_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+    {
+        return StartupProfileState {
+            status: StartupProfileStatus::Corrupted,
+            schema_version: PROFILE_SCHEMA_VERSION,
+            storage_ready: false,
+            storage_directory,
+            profile_file_path,
+            profile: None,
+            onboarding_draft: None,
+            corruption_error: Some(format!(
+                "Existing local profile file could not be read: {err}"
+            )),
+        };
+    }
+
+    if (buf.len() as u64) > MAX_PROFILE_FILE_BYTES {
+        return StartupProfileState {
+            status: StartupProfileStatus::Corrupted,
+            schema_version: PROFILE_SCHEMA_VERSION,
+            storage_ready: true,
+            storage_directory,
+            profile_file_path,
+            profile: None,
+            onboarding_draft: None,
+            corruption_error: Some(format!(
+                "Local profile file exceeded maximum supported size ({MAX_PROFILE_FILE_BYTES} bytes) while reading and was preserved without overwriting."
+            )),
+        };
+    }
+
+    let parsed: PersistedProfileStore = match serde_json::from_slice(&buf) {
         Ok(store) => store,
         Err(err) => {
             return StartupProfileState {
@@ -707,9 +831,16 @@ pub fn reset_corrupted_profile_in_dir(base_data_dir: &Path) -> AppResult<Startup
     }
 
     let (profile_dir, profile_file) = resolve_profile_paths(base_data_dir);
+    validate_directory_chain_no_symlinks(&profile_dir)?;
 
     match fs::symlink_metadata(&profile_file) {
-        Ok(_) => {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+                return Err(AppError::InvalidInput(
+                    "Refused to reset local profile because target is a symbolic link or non-regular file."
+                        .to_string(),
+                ));
+            }
             let backup_path = loop {
                 let seq = FILE_OP_COUNTER.fetch_add(1, Ordering::Relaxed);
                 let candidate = profile_dir.join(format!(
@@ -1003,6 +1134,82 @@ mod tests {
 
         let state = load_profile_state_from_dir(&dir);
         assert_eq!(state.status, StartupProfileStatus::Corrupted);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s161_002_rejects_symlinked_profile_directory() {
+        let dir = temp_test_dir("symlink_profile_dir");
+        let outside = temp_test_dir("symlink_profile_outside");
+        let (profile_dir, _) = resolve_profile_paths(&dir);
+        std::os::unix::fs::symlink(&outside, &profile_dir).expect("create dir symlink");
+
+        let state = load_profile_state_from_dir(&dir);
+        assert_eq!(state.status, StartupProfileStatus::Corrupted);
+        assert!(!state.storage_ready);
+
+        let reset_err = reset_corrupted_profile_in_dir(&dir).unwrap_err();
+        assert_eq!(reset_err.code(), "INVALID_INPUT");
+
+        let _ = fs::remove_file(&profile_dir);
+        let _ = fs::remove_dir_all(&outside);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn s171_006_rejects_symlinked_profile_file_on_load_write_and_reset() {
+        let dir = temp_test_dir("symlink_profile_file");
+        let outside = temp_test_dir("symlink_profile_file_outside");
+        let outside_file = outside.join("target.json");
+        fs::write(&outside_file, "{}").expect("create outside target");
+
+        let (profile_dir, profile_file) = resolve_profile_paths(&dir);
+        fs::create_dir_all(&profile_dir).expect("create profile dir");
+        std::os::unix::fs::symlink(&outside_file, &profile_file).expect("create file symlink");
+
+        let state = load_profile_state_from_dir(&dir);
+        assert_eq!(state.status, StartupProfileStatus::Corrupted);
+
+        let write_err = write_store_atomically(
+            &profile_dir,
+            &profile_file,
+            &PersistedProfileStore {
+                schema_version: PROFILE_SCHEMA_VERSION,
+                onboarding_completed: false,
+                profile: None,
+                onboarding_draft: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(write_err.code(), "INVALID_INPUT");
+
+        let reset_err = reset_corrupted_profile_in_dir(&dir).unwrap_err();
+        assert_eq!(reset_err.code(), "INVALID_INPUT");
+        assert_eq!(fs::read_to_string(&outside_file).expect("still intact"), "{}");
+
+        let _ = fs::remove_file(&profile_file);
+        let _ = fs::remove_dir_all(&outside);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s171_006_rejects_oversized_profile_file_without_overwrite() {
+        let dir = temp_test_dir("oversized_profile");
+        let (profile_dir, profile_file) = resolve_profile_paths(&dir);
+        fs::create_dir_all(&profile_dir).expect("create profile dir");
+        let oversized = vec![b'x'; (MAX_PROFILE_FILE_BYTES as usize) + 16];
+        fs::write(&profile_file, &oversized).expect("write oversized file");
+
+        let state = load_profile_state_from_dir(&dir);
+        assert_eq!(state.status, StartupProfileStatus::Corrupted);
+        assert!(state
+            .corruption_error
+            .as_deref()
+            .is_some_and(|m| m.contains("maximum supported size")));
+        assert_eq!(fs::metadata(&profile_file).expect("preserved").len(), oversized.len() as u64);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

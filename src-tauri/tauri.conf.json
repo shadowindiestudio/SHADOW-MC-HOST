@@ -28,12 +28,29 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "SHADOW MC HOST",
+    "category": "Utility",
+    "shortDescription": "Local-first PaperMC Minecraft Java Edition server manager",
+    "longDescription": "SHADOW MC HOST is a free, open-source, local-first Windows desktop application for setting up, configuring, backing up, and managing PaperMC Minecraft Java Edition servers without requiring cloud accounts or command-line tools.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": false
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "startMenuFolder": "SHADOW MC HOST",
+        "compression": "lzma"
+      }
+    }
   }
 }

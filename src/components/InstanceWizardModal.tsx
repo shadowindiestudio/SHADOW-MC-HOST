@@ -56,6 +56,8 @@ interface InstanceWizardModalProps {
   javaScanState: JavaScanState;
   selectedPaperVersion: string | null;
   defaultIncludePrereleases: boolean;
+  defaultMemoryMinMb?: number;
+  defaultMemoryMaxMb?: number;
   saving: boolean;
   submitError: string | null;
   onFetchPaperVersions: (forceRefresh: boolean) => void;
@@ -76,6 +78,8 @@ export const InstanceWizardModal: React.FC<InstanceWizardModalProps> = ({
   javaScanState,
   selectedPaperVersion,
   defaultIncludePrereleases,
+  defaultMemoryMinMb,
+  defaultMemoryMaxMb,
   saving,
   submitError,
   onFetchPaperVersions,
@@ -106,10 +110,10 @@ export const InstanceWizardModal: React.FC<InstanceWizardModalProps> = ({
   );
   const [javaManuallySelected, setJavaManuallySelected] = useState(false);
   const [memoryMinDraft, setMemoryMinDraft] = useState<string>(
-    String(DEFAULT_MEMORY_MIN_MB),
+    String(defaultMemoryMinMb ?? DEFAULT_MEMORY_MIN_MB),
   );
   const [memoryMaxDraft, setMemoryMaxDraft] = useState<string>(
-    String(DEFAULT_MEMORY_MAX_MB),
+    String(defaultMemoryMaxMb ?? DEFAULT_MEMORY_MAX_MB),
   );
 
   useEffect(() => {

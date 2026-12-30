@@ -318,3 +318,25 @@ test('validateSystemReadinessSnapshot supports optional webview2Version and webv
   });
   assert.equal(bogus, null);
 });
+
+test('s16 validateJavaInstallJobStatus sanitizes errorDetail before returning to UI', () => {
+  const job = validateJavaInstallJobStatus({
+    operationId: 'op_err',
+    planId: 'plan_1734000000_0002',
+    majorVersion: 21,
+    phase: 'failed',
+    bytesDownloaded: 100,
+    totalBytes: 200,
+    message: 'Download failed.',
+    destinationDirectory: 'C:\\AppData\\runtimes\\java\\temurin-21-jre-x64',
+    verifiedInstallation: null,
+    updatedScanReport: null,
+    errorDetail: 'Failed with api-key=JAVASECRET123 and refresh_token=REF999',
+    updatedAtEpochMs: 1734000000500,
+  });
+  assert.ok(job);
+  assert.doesNotMatch(job.errorDetail ?? '', /JAVASECRET123/);
+  assert.doesNotMatch(job.errorDetail ?? '', /REF999/);
+  assert.match(job.errorDetail ?? '', /\[REDACTED\]/);
+});
+

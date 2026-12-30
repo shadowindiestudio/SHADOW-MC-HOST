@@ -645,7 +645,7 @@ export const InstanceLifecyclePanel: React.FC<InstanceLifecyclePanelProps> = ({
           <a
             href={snapshot?.eulaUrl ?? MINECRAFT_EULA_URL}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-[#E6E8EB] underline hover:text-white"
           >
             <span>Minecraft End User License Agreement (EULA)</span>

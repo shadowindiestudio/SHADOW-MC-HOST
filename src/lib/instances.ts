@@ -1,3 +1,5 @@
+import { sanitizeDiagnosticText } from './errors';
+
 export const INSTANCE_SCHEMA_VERSION = 1;
 export const MIN_INSTANCE_NAME_LENGTH = 2;
 export const MAX_INSTANCE_NAME_LENGTH = 48;
@@ -914,7 +916,10 @@ export function validatePaperDownloadProgress(
     totalBytes: obj.totalBytes,
     message: obj.message,
     verificationSummary: obj.verificationSummary,
-    errorDetail: obj.errorDetail,
+    errorDetail:
+      obj.errorDetail === null
+        ? null
+        : sanitizeDiagnosticText(obj.errorDetail),
     updatedAtEpochMs: obj.updatedAtEpochMs,
   };
 }

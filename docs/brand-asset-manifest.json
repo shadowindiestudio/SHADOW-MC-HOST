@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "project": "SHADOW MC HOST",
+  "generatedInStage": "18.2",
+  "brandArtworkModifiedInThisStage": false,
+  "googleDriveConnected": false,
+  "googleDriveIntakeRoot": "SHADOW_MC_HOST_BRAND_ASSETS",
+  "surfacePalette": {
+    "bgApp": "#101214",
+    "bgSecondary": "#171A1E",
+    "bgPanel": "#1C2025",
+    "bgRaised": "#22272D",
+    "borderDefault": "#30363D",
+    "textPrimary": "#E6E8EB",
+    "textSecondary": "#9AA3AD",
+    "textMuted": "#707984"
+  },
+  "driveFolders": [
+    "01_MASTER_LOGO",
+    "02_SYMBOL_AND_ICON",
+    "03_WORDMARK_AND_LOCKUPS",
+    "04_MONOCHROME_VARIANTS",
+    "05_WINDOWS_ICONS",
+    "06_INSTALLER_AND_SPLASH",
+    "07_UI_ILLUSTRATIONS",
+    "08_DOCS_AND_RELEASES",
+    "09_APPROVED_EXPORTS"
+  ],
+  "existingAssets": [
+    {
+      "id": "tauri-icon-32",
+      "path": "src-tauri/icons/32x32.png",
+      "format": "png",
+      "bytes": 119,
+      "dimensions": "32x32",
+      "colorSpec": "8-bit RGBA",
+      "status": "placeholder_replace",
+      "referencedBy": ["src-tauri/tauri.conf.json"],
+      "driveFolder": "05_WINDOWS_ICONS"
+    },
+    {
+      "id": "tauri-icon-128",
+      "path": "src-tauri/icons/128x128.png",
+      "format": "png",
+      "bytes": 368,
+      "dimensions": "128x128",
+      "colorSpec": "8-bit RGBA",
+      "status": "placeholder_replace",
+      "referencedBy": ["src-tauri/tauri.conf.json"],
+      "driveFolder": "05_WINDOWS_ICONS"
+    },
+    {
+      "id": "tauri-icon-256",
+      "path": "src-tauri/icons/128x128@2x.png",
+      "format": "png",
+      "bytes": 1947,
+      "dimensions": "256x256",
+      "colorSpec": "8-bit RGBA",
+      "status": "placeholder_replace",
+      "referencedBy": ["src-tauri/tauri.conf.json"],
+      "driveFolder": "05_WINDOWS_ICONS"
+    },
+    {
+      "id": "tauri-icon-ico",
+      "path": "src-tauri/icons/icon.ico",
+      "format": "ico",
+      "bytes": 141,
+      "icoEntries": ["32x32 32bpp 119B"],
+      "missingIcoSizes": ["16x16", "24x24", "48x48", "64x64", "128x128", "256x256"],
+      "status": "inadequate_placeholder_must_replace",
+      "referencedBy": ["src-tauri/tauri.conf.json"],
+      "driveFolder": "05_WINDOWS_ICONS"
+    },
+    {
+      "id": "inline-brand-mark",
+      "path": "src/components/BrandMark.tsx",
+      "format": "inline_svg_tsx",
+      "bytes": 1353,
+      "dimensions": "viewBox 0 0 32 32",
+      "status": "placeholder_replace",
+      "referencedBy": [
+        "src/components/DesktopSidebar.tsx:127",
+        "src/components/OnboardingFlow.tsx:229",
+        "src/components/OnboardingFlow.tsx:394",
+        "src/App.tsx:2460"
+      ],
+      "driveFolder": "02_SYMBOL_AND_ICON"
+    },
+    {
+      "id": "ui-standard-icons",
+      "path": "node_modules/lucide-react",
+      "format": "react_icon_library",
+      "status": "keep_standard_library",
+      "referencedBy": ["src/components/ProfileAvatarIcon.tsx", "src/components/DesktopSidebar.tsx", "all workspace views"]
+    }
+  ],
+  "missingRequiredAssets": [
+    {
+      "id": "master-vector-logo",
+      "priority": "required",
+      "format": "svg",
+      "target": "source asset (archive in repo or approved export)",
+      "driveFolder": "01_MASTER_LOGO",
+      "status": "missing"
+    },
+    {
+      "id": "standalone-app-symbol",
+      "priority": "required",
+      "format": "svg + png (1024x1024 transparent)",
+      "target": "src/components/BrandMark.tsx",
+      "driveFolder": "02_SYMBOL_AND_ICON",
+      "status": "missing"
+    },
+    {
+      "id": "windows-multires-ico",
+      "priority": "required",
+      "format": "ico (16, 24, 32, 48, 64, 128, 256 px, 32bpp RGBA)",
+      "target": "src-tauri/icons/icon.ico",
+      "driveFolder": "05_WINDOWS_ICONS",
+      "status": "missing"
+    },
+    {
+      "id": "tauri-png-icons",
+      "priority": "required",
+      "format": "png (32x32, 128x128, 256x256 RGBA transparent)",
+      "target": "src-tauri/icons/{32x32,128x128,128x128@2x}.png",
+      "driveFolder": "05_WINDOWS_ICONS",
+      "status": "missing"
+    },
+    {
+      "id": "primary-horizontal-wordmark",
+      "priority": "recommended",
+      "format": "svg + png (transparent, light-on-dark)",
+      "target": "onboarding header / docs / releases",
+      "driveFolder": "03_WORDMARK_AND_LOCKUPS",
+      "status": "missing"
+    },
+    {
+      "id": "compact-square-logo",
+      "priority": "recommended",
+      "format": "svg + png (512x512)",
+      "target": "repo / release / docs icon",
+      "driveFolder": "03_WORDMARK_AND_LOCKUPS",
+      "status": "missing"
+    },
+    {
+      "id": "monochrome-variants",
+      "priority": "recommended",
+      "format": "svg (#E6E8EB light and #101214 dark)",
+      "target": "docs / print / light-surface contexts",
+      "driveFolder": "04_MONOCHROME_VARIANTS",
+      "status": "missing"
+    },
+    {
+      "id": "nsis-installer-graphics",
+      "priority": "optional",
+      "format": "bmp 24-bit (164x314 sidebar, 150x57 header)",
+      "target": "src-tauri/installer/ (optional NSIS customization)",
+      "driveFolder": "06_INSTALLER_AND_SPLASH",
+      "status": "missing"
+    },
+    {
+      "id": "onboarding-empty-illustrations",
+      "priority": "optional",
+      "format": "svg (<25KB each)",
+      "target": "src/assets/ (optional)",
+      "driveFolder": "07_UI_ILLUSTRATIONS",
+      "status": "missing"
+    },
+    {
+      "id": "readme-release-banner",
+      "priority": "optional",
+      "format": "png (1280x640)",
+      "target": "docs/ / GitHub social preview",
+      "driveFolder": "08_DOCS_AND_RELEASES",
+      "status": "missing"
+    },
+    {
+      "id": "browser-dev-favicon",
+      "priority": "optional",
+      "format": "svg or 32x32 png",
+      "target": "index.html <link rel=\"icon\">",
+      "driveFolder": "05_WINDOWS_ICONS",
+      "status": "missing"
+    }
+  ]
+}

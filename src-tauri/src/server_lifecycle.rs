@@ -440,12 +440,12 @@ pub(crate) fn replace_regular_file_safely(
     match fs::rename(tmp_path, dest_path) {
         Ok(()) => Ok(()),
         Err(primary_err) => {
-            let dest_exists = fs::symlink_metadata(dest_path)
-                .map(|m| m.is_file())
+            let dest_is_regular = fs::symlink_metadata(dest_path)
+                .map(|m| !is_symlink_or_reparse_point(&m) && m.is_file())
                 .unwrap_or(false);
-            if !dest_exists {
+            if !dest_is_regular {
                 let _ = fs::remove_file(tmp_path);
-                return Err(AppError::Internal(format!(
+                return Err(AppError::FileAccess(format!(
                     "Failed saving file safely: {primary_err}"
                 )));
             }
@@ -453,7 +453,7 @@ pub(crate) fn replace_regular_file_safely(
             let rollback = unique_temp_sibling(dir, "rollback", "bak");
             if let Err(err) = fs::rename(dest_path, &rollback) {
                 let _ = fs::remove_file(tmp_path);
-                return Err(AppError::Internal(format!(
+                return Err(AppError::FileAccess(format!(
                     "Failed preparing existing file replacement: {err}"
                 )));
             }
@@ -464,11 +464,21 @@ pub(crate) fn replace_regular_file_safely(
                     Ok(())
                 }
                 Err(swap_err) => {
-                    let _ = fs::rename(&rollback, dest_path);
                     let _ = fs::remove_file(tmp_path);
-                    Err(AppError::Internal(format!(
-                        "Failed replacing existing file cleanly; original preserved: {swap_err}"
-                    )))
+                    match fs::rename(&rollback, dest_path) {
+                        Ok(()) => Err(AppError::FileAccess(format!(
+                            "Failed replacing existing file cleanly; original file restored: {swap_err}"
+                        ))),
+                        Err(restore_err) => {
+                            let rb_name = rollback
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "rollback.bak".to_string());
+                            Err(AppError::RecoveryRequired(format!(
+                                "Failed replacing file ({swap_err}) and automatic rollback restoration failed ({restore_err}). Original file was preserved as '{rb_name}' in the same directory."
+                            )))
+                        }
+                    }
                 }
             }
         }
@@ -477,8 +487,16 @@ pub(crate) fn replace_regular_file_safely(
 
 pub fn read_server_state_file(instance_dir: &Path) -> AppResult<ServerLifecycleStateFile> {
     let state_path = instance_dir.join(SERVER_STATE_FILE_NAME);
-    let Ok(meta) = fs::symlink_metadata(&state_path) else {
-        return Ok(ServerLifecycleStateFile::new_empty());
+    let meta = match fs::symlink_metadata(&state_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ServerLifecycleStateFile::new_empty());
+        }
+        Err(err) => {
+            return Err(AppError::FileAccess(format!(
+                "Could not inspect server-state.json metadata: {err}"
+            )));
+        }
     };
     if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
         return Err(AppError::InvalidInput(
@@ -490,9 +508,37 @@ pub fn read_server_state_file(instance_dir: &Path) -> AppResult<ServerLifecycleS
             "Server lifecycle state file exceeds maximum safety size.".to_string(),
         ));
     }
-    let raw = fs::read_to_string(&state_path)
-        .map_err(|err| AppError::Internal(format!("Could not read server-state.json: {err}")))?;
-    let parsed: ServerLifecycleStateFile = serde_json::from_str(&raw).map_err(|err| {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .open(&state_path)
+        .map_err(|err| AppError::FileAccess(format!("Could not open server-state.json: {err}")))?;
+    let meta_after = file.metadata().map_err(|err| {
+        AppError::FileAccess(format!(
+            "Could not verify server-state.json metadata after opening: {err}"
+        ))
+    })?;
+    if is_symlink_or_reparse_point(&meta_after) || !meta_after.is_file() {
+        return Err(AppError::InvalidInput(
+            "Server lifecycle state file changed to an unsafe or non-regular file while opening."
+                .to_string(),
+        ));
+    }
+    if meta_after.len() > MAX_SERVER_STATE_BYTES {
+        return Err(AppError::InvalidInput(
+            "Server lifecycle state file exceeds maximum safety size.".to_string(),
+        ));
+    }
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(MAX_SERVER_STATE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|err| AppError::FileAccess(format!("Could not read server-state.json: {err}")))?;
+    if (buf.len() as u64) > MAX_SERVER_STATE_BYTES {
+        return Err(AppError::InvalidInput(
+            "Server lifecycle state file exceeded maximum safety size while reading.".to_string(),
+        ));
+    }
+    let parsed: ServerLifecycleStateFile = serde_json::from_slice(&buf).map_err(|err| {
         AppError::InvalidInput(format!("Corrupted server-state.json metadata: {err}"))
     })?;
     if parsed.schema_version != SERVER_STATE_SCHEMA_VERSION {
@@ -521,9 +567,9 @@ pub fn write_server_state_file(
         ));
     }
     if let Ok(meta) = fs::symlink_metadata(&state_path) {
-        if is_symlink_or_reparse_point(&meta) {
+        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
             return Err(AppError::InvalidInput(
-                "Refused symbolic link at server-state.json.".to_string(),
+                "Refused symbolic link or non-regular file at server-state.json.".to_string(),
             ));
         }
     }
@@ -1079,6 +1125,7 @@ impl ServerDownloadManager {
         cache: &PaperCacheState,
         process_manager: &ServerProcessManager,
         input: StartPaperDownloadInput,
+        op_lease: Option<crate::backups::BackupOpGuard>,
     ) -> AppResult<PaperDownloadProgress> {
         let instance_id = validate_instance_id(&input.instance_id)?;
         if process_manager.is_instance_active(&instance_id) {
@@ -1208,6 +1255,7 @@ impl ServerDownloadManager {
         let build_id = build.id;
 
         tauri::async_runtime::spawn(async move {
+            let _op_lease = op_lease;
             let res = run_papermc_download_task(
                 &client,
                 &inner,
@@ -1233,9 +1281,8 @@ impl ServerDownloadManager {
                 match res {
                     Ok(summary) => {
                         job.phase = ServerDownloadPhase::Completed;
-                        job.message = format!(
-                            "PaperMC {version_id} build #{build_id} installed and verified."
-                        );
+                        job.message =
+                            format_download_completion_message(&version_id, build_id, &summary);
                         job.verification_summary = Some(summary);
                         job.error_detail = None;
                         job.updated_at_epoch_ms = current_epoch_ms();
@@ -1247,8 +1294,13 @@ impl ServerDownloadManager {
                             job.error_detail = None;
                         } else {
                             job.phase = ServerDownloadPhase::Failed;
-                            job.message = "PaperMC download or verification failed.".to_string();
-                            job.error_detail = Some(err_msg);
+                            job.message = if err_msg.to_ascii_lowercase().starts_with("recovery required:") {
+                                "Manual recovery required: PaperMC JAR replacement did not finish cleanly."
+                                    .to_string()
+                            } else {
+                                "PaperMC download or verification failed.".to_string()
+                            };
+                            job.error_detail = Some(crate::error::sanitize_error_message(&err_msg));
                         }
                         job.updated_at_epoch_ms = current_epoch_ms();
                     }
@@ -1257,6 +1309,20 @@ impl ServerDownloadManager {
         });
 
         Ok(initial)
+    }
+}
+
+fn format_download_completion_message(
+    version_id: &str,
+    build_id: u64,
+    verification_summary: &str,
+) -> String {
+    if verification_summary.starts_with("SHA-256 verified") {
+        format!("PaperMC {version_id} build #{build_id} installed and SHA-256 verified.")
+    } else {
+        format!(
+            "PaperMC {version_id} build #{build_id} installed (JAR archive structure checked; no SHA-256 checksum was provided by PaperMC)."
+        )
     }
 }
 
@@ -1427,10 +1493,18 @@ async fn run_papermc_download_task(
 
         let existing_jars = find_existing_jars_in_server_dir(server_dir)?;
         let mut moved_backups: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let rollback_backups = |backups: &[(PathBuf, PathBuf)]| {
+        let rollback_backups = |backups: &[(PathBuf, PathBuf)]| -> Vec<String> {
+            let mut failed = Vec::new();
             for (backup_path, original_path) in backups.iter().rev() {
-                let _ = fs::rename(backup_path, original_path);
+                if fs::rename(backup_path, original_path).is_err() {
+                    let name = backup_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "previous-server.jar.backup".to_string());
+                    failed.push(name);
+                }
             }
+            failed
         };
 
         for old_jar in existing_jars {
@@ -1444,8 +1518,14 @@ async fn run_papermc_download_task(
                 current_epoch_ms()
             ));
             if let Err(err) = fs::rename(&old_jar, &backup_path) {
-                rollback_backups(&moved_backups);
-                return Err(AppError::Internal(format!(
+                let un_restored = rollback_backups(&moved_backups);
+                if !un_restored.is_empty() {
+                    return Err(AppError::RecoveryRequired(format!(
+                        "Failed backing up existing server JAR ({err}) and could not restore previous JAR backup(s) from backups/: {}.",
+                        un_restored.join(", ")
+                    )));
+                }
+                return Err(AppError::FileAccess(format!(
                     "Failed backing up existing server JAR before replacement: {err}"
                 )));
             }
@@ -1454,8 +1534,14 @@ async fn run_papermc_download_task(
 
         let dest_jar = server_dir.join(file_name);
         if let Err(err) = fs::rename(&tmp_part, &dest_jar) {
-            rollback_backups(&moved_backups);
-            return Err(AppError::Internal(format!(
+            let un_restored = rollback_backups(&moved_backups);
+            if !un_restored.is_empty() {
+                return Err(AppError::RecoveryRequired(format!(
+                    "Failed moving verified PaperMC JAR into server/ ({err}) and could not restore previous JAR backup(s) from backups/: {}.",
+                    un_restored.join(", ")
+                )));
+            }
+            return Err(AppError::FileAccess(format!(
                 "Failed moving verified PaperMC JAR into server/: {err}"
             )));
         }
@@ -1464,7 +1550,13 @@ async fn run_papermc_download_task(
             Ok(s) => s,
             Err(err) => {
                 let _ = fs::remove_file(&dest_jar);
-                rollback_backups(&moved_backups);
+                let un_restored = rollback_backups(&moved_backups);
+                if !un_restored.is_empty() {
+                    return Err(AppError::RecoveryRequired(format!(
+                        "JAR install aborted ({err}) and could not restore previous JAR backup(s) from backups/: {}.",
+                        un_restored.join(", ")
+                    )));
+                }
                 return Err(err);
             }
         };
@@ -1478,7 +1570,13 @@ async fn run_papermc_download_task(
         state.updated_at_epoch_ms = current_epoch_ms();
         if let Err(err) = write_server_state_file(canonical_dir, &state) {
             let _ = fs::remove_file(&dest_jar);
-            rollback_backups(&moved_backups);
+            let un_restored = rollback_backups(&moved_backups);
+            if !un_restored.is_empty() {
+                return Err(AppError::RecoveryRequired(format!(
+                    "JAR state save failed ({err}) and could not restore previous JAR backup(s) from backups/: {}.",
+                    un_restored.join(", ")
+                )));
+            }
             return Err(err);
         }
 
@@ -3095,7 +3193,11 @@ impl ServerProcessManager {
                         state_file.last_error = Some(msg.clone());
                         state_file.unexpected_exit = false;
                         state_file.updated_at_epoch_ms = current_epoch_ms();
-                        let _ = write_server_state_file(&canonical_dir, &state_file);
+                        if let Err(state_err) = write_server_state_file(&canonical_dir, &state_file) {
+                            if matches!(state_err, AppError::RecoveryRequired(_)) {
+                                msg = format!("{msg} {state_err}");
+                            }
+                        }
                     }
                 }
                 let _ = update_instance_lifecycle_in_dir(
@@ -5587,5 +5689,23 @@ mod tests {
         assert!(!tail.has_newer);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn s16_download_completion_message_distinguishes_sha256_from_structural_only() {
+        let verified = format_download_completion_message(
+            "1.21.4",
+            120,
+            "SHA-256 verified (abc123)",
+        );
+        assert!(verified.contains("SHA-256 verified"));
+
+        let structural = format_download_completion_message(
+            "1.21.4",
+            120,
+            "JAR archive structure verified (PaperMC API did not provide a SHA-256 checksum for this build)",
+        );
+        assert!(!structural.contains("installed and verified"));
+        assert!(structural.contains("no SHA-256 checksum"));
     }
 }

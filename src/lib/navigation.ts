@@ -6,7 +6,9 @@ export type WorkspaceSectionId =
   | 'console'
   | 'configuration'
   | 'players'
+  | 'connectivity'
   | 'backups'
+  | 'extensions'
   | 'settings';
 
 export type NavGroupId = 'workspace' | 'management' | 'system';
@@ -36,7 +38,7 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
       'Desktop workspace overview, Java runtime readiness, PaperMC compatibility, and local server instances.',
     emptyStateTitle: 'No PaperMC server instances configured',
     emptyStateDescription:
-      'Server downloading, instance creation, and startup controls will be added in upcoming stages once PaperMC version compatibility is verified.',
+      'Open Server Instances to create a local PaperMC server folder, download a verified server JAR, accept the Minecraft EULA, and manage server startup.',
     prerequisites: [
       'Local Java runtime detection and validation',
       'PaperMC version discovery and Java compatibility check',
@@ -99,18 +101,14 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     id: 'configuration',
     label: 'Server Configuration',
     group: 'management',
-    stageLabel: 'Planned module',
-    implemented: false,
+    stageLabel: 'Stages 08–09 · Active Module',
+    implemented: true,
     summary:
-      'Inspect and safely edit server.properties settings, ports, and world defaults.',
-    emptyStateTitle: 'Server configuration editor is not yet implemented',
+      'Manage server.properties, beginner settings, configuration backups, and startup/JVM memory settings for the selected PaperMC instance.',
+    emptyStateTitle: 'No server instance selected',
     emptyStateDescription:
-      'Guided editing for server.properties, port availability checks, and startup memory flags will be introduced once server instances can be created.',
-    prerequisites: [
-      'Safe server.properties parser and writer',
-      'Local TCP/UDP port availability check',
-      'Input validation before saving configuration files',
-    ],
+      'Select or create a PaperMC server instance to edit server.properties, restore configuration backups, and adjust startup memory settings.',
+    prerequisites: [],
   },
   {
     id: 'players',
@@ -126,37 +124,56 @@ export const WORKSPACE_SECTIONS: readonly WorkspaceSection[] = [
     prerequisites: [],
   },
   {
+    id: 'connectivity',
+    label: 'Connectivity Assistant',
+    group: 'management',
+    stageLabel: 'Stage 13 · Active Module',
+    implemented: true,
+    summary:
+      'Read-only guidance for same-network LAN, optional Tailscale/ZeroTier private networks, and advanced direct-connection diagnostics.',
+    emptyStateTitle: 'No server instance selected',
+    emptyStateDescription:
+      'Select or create a PaperMC server instance to inspect connection addresses, bind configuration, and local listening status.',
+    prerequisites: [],
+  },
+  {
     id: 'backups',
     label: 'Backups & Restoration',
     group: 'management',
-    stageLabel: 'Planned module',
-    implemented: false,
+    stageLabel: 'Stage 14 · Active Module',
+    implemented: true,
     summary:
-      'Create local world archives, verify backup integrity, and restore server data safely.',
-    emptyStateTitle: 'Backup and restoration engine is not yet implemented',
+      'Create verified local server backups, validate SHA-256 manifests, manage retention and in-app schedules, and restore safely with crash recovery.',
+    emptyStateTitle: 'No server instance selected',
     emptyStateDescription:
-      'Scheduled and manual world backups with integrity verification will be added to protect your local server files from accidental data loss.',
-    prerequisites: [
-      'Configured local server instance directory',
-      'Safe archive creation and checksum verification',
-      'Pre-restore safety checks while server is stopped',
-    ],
+      'Select or create a PaperMC server instance to create verified backups, inspect manifests, and restore safely.',
+    prerequisites: [],
+  },
+  {
+    id: 'extensions',
+    label: 'Add-ons & Extensions',
+    group: 'system',
+    stageLabel: 'Stage 15 · Scaffolding Only',
+    implemented: true,
+    summary:
+      'Read-only extension manifest scaffolding (metadata only). No extension installation, marketplace, or third-party code execution is active in V1.',
+    emptyStateTitle: 'No extension manifests found',
+    emptyStateDescription:
+      'SHADOW MC HOST validates local module.json metadata inside its managed modules/ folder without executing any extension code.',
+    prerequisites: [],
   },
   {
     id: 'settings',
     label: 'Application Settings',
     group: 'system',
-    stageLabel: 'Planned module',
-    implemented: false,
+    stageLabel: 'Stage 16.1 · Active Module',
+    implemented: true,
     summary:
-      'Desktop application preferences, default storage paths, and runtime environment details.',
-    emptyStateTitle: 'Persistent application preferences are not yet implemented',
+      'Manage desktop-wide preferences, default launch screen, default new-instance memory, read-only storage locations, and diagnostics.',
+    emptyStateTitle: 'Application settings require the desktop runtime',
     emptyStateDescription:
-      'Configurable default workspace directories, Java path overrides, and desktop behavior preferences will be stored locally in an upcoming stage.',
-    prerequisites: [
-      'Local application config file schema in Rust',
-      'Validated directory selection via Tauri dialog plugin',
-    ],
+      'Persistent application preferences are stored locally in Windows AppData through the Rust backend.',
+    prerequisites: [],
   },
 ] as const;
 

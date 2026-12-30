@@ -308,7 +308,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Available Setup Tools
             </h2>
             <span className="text-[11px] font-mono-tabular text-[#707984]">
-              Stages 02–07
+              Active Modules
             </span>
           </div>
 
@@ -324,7 +324,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono-tabular text-[#707984]">
-                    Stage 02
+                    Runtime
                   </span>
                 </div>
                 <p className="text-[12px] text-[#9AA3AD] leading-relaxed">
@@ -367,7 +367,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono-tabular text-[#707984]">
-                    Stage 03
+                    Catalog
                   </span>
                 </div>
                 <p className="text-[12px] text-[#9AA3AD] leading-relaxed">
@@ -405,7 +405,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono-tabular text-[#707984]">
-                    Stage 07
+                    Lifecycle
                   </span>
                 </div>
                 <p className="text-[12px] text-[#9AA3AD] leading-relaxed">
@@ -511,10 +511,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="py-1.5 flex items-start justify-between gap-4">
                       <dt className="text-[#707984] shrink-0">IPC Commands</dt>
                       <dd className="font-mono-tabular text-[11px] text-[#9AA3AD] text-right">
-                        get_app_foundation_info · load_onboarding_profile_state ·
-                        scan_java_installations · get_papermc_versions ·
-                        start_managed_java_install · list_server_instances ·
-                        create_server_instance
+                        63 registered Tauri v2 IPC commands (61 called directly by UI, 2
+                        embedded-subset helper endpoints)
                       </dd>
                     </div>
                     <div className="py-1.5 flex items-center justify-between gap-4">
@@ -536,52 +534,54 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
       </div>
 
-      {/* Planned Functional Modules Directory */}
-      <section
-        aria-labelledby="planned-modules-heading"
-        className="desktop-panel rounded-[4px] overflow-hidden"
-      >
-        <div className="desktop-panel-header px-3.5 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Layers className="w-3.5 h-3.5 text-[#9AA3AD] shrink-0" />
-            <h2
-              id="planned-modules-heading"
-              className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[#E6E8EB]"
-            >
-              Planned Functional Modules
-            </h2>
+      {/* Planned Functional Modules Directory (only rendered if unimplemented routes exist) */}
+      {plannedModules.length > 0 && (
+        <section
+          aria-labelledby="planned-modules-heading"
+          className="desktop-panel rounded-[4px] overflow-hidden"
+        >
+          <div className="desktop-panel-header px-3.5 py-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="w-3.5 h-3.5 text-[#9AA3AD] shrink-0" />
+              <h2
+                id="planned-modules-heading"
+                className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[#E6E8EB]"
+              >
+                Planned Functional Modules
+              </h2>
+            </div>
+            <span className="text-[11px] font-mono-tabular text-[#707984]">
+              {plannedModules.length} upcoming modules
+            </span>
           </div>
-          <span className="text-[11px] font-mono-tabular text-[#707984]">
-            {plannedModules.length} upcoming modules
-          </span>
-        </div>
 
-        <div className="divide-y divide-[#262B31]">
-          {plannedModules.map((item, index) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectSection(item.id)}
-              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-[#22272D] transition-colors group focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
-            >
-              <div className="min-w-0 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-3">
-                <span className="text-[11px] font-mono-tabular text-[#707984] shrink-0">
-                  0{index + 1}
+          <div className="divide-y divide-[#262B31]">
+            {plannedModules.map((item, index) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectSection(item.id)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-[#22272D] transition-colors group focus-visible:outline-2 focus-visible:outline-[#9AA3AD]"
+              >
+                <div className="min-w-0 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-3">
+                  <span className="text-[11px] font-mono-tabular text-[#707984] shrink-0">
+                    0{index + 1}
+                  </span>
+                  <span className="text-[13px] font-medium text-[#E6E8EB] shrink-0">
+                    {item.label}
+                  </span>
+                  <span className="text-[12px] text-[#9AA3AD] truncate">
+                    {item.summary}
+                  </span>
+                </div>
+                <span className="px-1.5 py-0.5 rounded-[3px] border border-[#30363D] bg-[#171A1E] text-[11px] text-[#707984] group-hover:text-[#E6E8EB] shrink-0 whitespace-nowrap">
+                  Planned
                 </span>
-                <span className="text-[13px] font-medium text-[#E6E8EB] shrink-0">
-                  {item.label}
-                </span>
-                <span className="text-[12px] text-[#9AA3AD] truncate">
-                  {item.summary}
-                </span>
-              </div>
-              <span className="px-1.5 py-0.5 rounded-[3px] border border-[#30363D] bg-[#171A1E] text-[11px] text-[#707984] group-hover:text-[#E6E8EB] shrink-0 whitespace-nowrap">
-                Planned
-              </span>
-            </button>
-          ))}
-        </div>
-      </section>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

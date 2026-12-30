@@ -33,8 +33,17 @@ import {
   WhitelistActionKind,
 } from './lib/players';
 import {
+  SaveAppSettingsInput,
+  toWorkspaceSectionId,
+} from './lib/appSettings';
+import {
+  AppSettingsState,
+  BackupOverviewState,
+  CreateBackupPayload,
   CreateServerInstancePayload,
+  DeleteBackupPayload,
   DeleteServerInstancePayload,
+  ExtensionDiscoveryState,
   InstanceConsoleState,
   InstanceLifecycleStateBundle,
   InstanceLogContentState,
@@ -43,6 +52,7 @@ import {
   JavaInstallOptionsState,
   JavaScanState,
   NetworkAvailabilityState,
+  NetworkConnectivitySnapshotState,
   PaperCatalogState,
   PaperCompatibilityState,
   PaperServerDownloadState,
@@ -50,12 +60,14 @@ import {
   PlayerAdminSnapshotState,
   PrerequisitesState,
   ProfilePersistenceState,
+  RestoreBackupPayload,
   RuntimeBridgeState,
   ServerConfigLoadState,
   ServerInstancesState,
   StartPaperDownloadPayload,
   StartupConfigLoadState,
   SystemReadinessState,
+  UpdateBackupPreferencesPayload,
   UpdateServerInstancePayload,
   acceptInstanceEula,
   assessPaperJavaCompatibility,
@@ -63,14 +75,21 @@ import {
   cancelPaperMcDownload,
   checkPaperMcNetworkAvailability,
   completeOnboardingProfile,
+  createInstanceBackup,
   createServerInstance,
+  deleteInstanceBackup,
   deleteServerInstance,
+  discoverExtensions,
   evaluatePrerequisites,
+  fetchAppSettings,
+  fetchBackupDetails,
+  fetchBackupOverview,
   fetchInstanceConsoleOutput,
   fetchInstanceLifecycleStatus,
   fetchInstanceLogFiles,
   fetchJavaInstallOptions,
   fetchJavaInstallProgress,
+  fetchNetworkConnectivitySnapshot,
   fetchPaperMcDownloadProgress,
   fetchPaperVersionDetails,
   fetchPaperVersions,
@@ -92,9 +111,13 @@ import {
   queryOnlinePlayers,
   readInstanceLogFile,
   recoverInstanceMetadata,
+  resetAppSettings,
   resetCorruptedProfile,
   resetJavaInstallState,
+  restoreInstanceBackup,
   restoreServerPropertiesBackup,
+  runScheduledBackup,
+  saveAppSettings,
   saveInstanceStartupConfig,
   saveOnboardingDraft,
   saveServerPropertiesConfig,
@@ -104,8 +127,10 @@ import {
   startPaperMcServerDownload,
   startServerInstance,
   stopServerInstance,
+  updateBackupPreferences,
   updateLocalProfile,
   updateServerInstance,
+  verifyInstanceBackup,
 } from './lib/tauriBridge';
 import { mergeIncrementalConsoleReport } from './lib/console';
 import { BrandMark } from './components/BrandMark';
@@ -118,6 +143,11 @@ import { JavaInstallModal } from './components/JavaInstallModal';
 import { PaperMcView } from './components/PaperMcView';
 import { ServerConsoleView } from './components/ServerConsoleView';
 import { PlayerAdminView } from './components/PlayerAdminView';
+import { ConnectivityView } from './components/ConnectivityView';
+import { BackupsView } from './components/BackupsView';
+import { ExtensionsView } from './components/ExtensionsView';
+import { ServerConfigurationView } from './components/ServerConfigurationView';
+import { SettingsView } from './components/SettingsView';
 import { PlannedModuleView } from './components/PlannedModuleView';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { ProfileEditorDialog } from './components/ProfileEditorDialog';
@@ -368,6 +398,49 @@ export default function App() {
       snapshot: null,
       error: null,
     }));
+
+  const connectivitySeqRef = useRef(0);
+  const [connectivityState, setConnectivityState] =
+    useState<NetworkConnectivitySnapshotState>(() => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+
+  const backupsSeqRef = useRef(0);
+  const scheduledInFlightRef = useRef(false);
+  const [backupsState, setBackupsState] = useState<BackupOverviewState>(() => ({
+    mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+    loading: false,
+    snapshot: null,
+    error: null,
+  }));
+  const [backupActionBusy, setBackupActionBusy] = useState(false);
+
+  const extensionsSeqRef = useRef(0);
+  const [extensionsState, setExtensionsState] = useState<ExtensionDiscoveryState>(
+    () => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      report: null,
+      error: null,
+    }),
+  );
+
+  const appSettingsSeqRef = useRef(0);
+  const appliedLaunchSectionRef = useRef(false);
+  const [appSettingsState, setAppSettingsState] = useState<AppSettingsState>(
+    () => ({
+      mode: isTauriRuntime() ? 'tauri-desktop' : 'browser-preview',
+      loading: false,
+      saving: false,
+      resetting: false,
+      snapshot: null,
+      error: null,
+    }),
+  );
+  const [appSettingsDirty, setAppSettingsDirty] = useState(false);
 
   const [pendingSectionSwitch, setPendingSectionSwitch] =
     useState<WorkspaceSectionId | null>(null);
@@ -696,6 +769,9 @@ export default function App() {
     if (!mountedRef.current || seq !== serverConfigSeqRef.current) {
       return;
     }
+    if (next.snapshot && next.snapshot.instanceId !== instanceId) {
+      return;
+    }
     setServerConfigState(next);
   }, []);
 
@@ -719,6 +795,12 @@ export default function App() {
       if (outcome.error || !outcome.result) {
         setServerConfigActionError(
           outcome.error?.message ?? 'Could not save server.properties.',
+        );
+        return outcome;
+      }
+      if (outcome.result.snapshot.instanceId !== payload.instanceId) {
+        setServerConfigActionError(
+          'Returned configuration belonged to a different server instance. Reload and try again.',
         );
         return outcome;
       }
@@ -757,6 +839,12 @@ export default function App() {
         );
         return outcome;
       }
+      if (outcome.result.snapshot.instanceId !== payload.instanceId) {
+        setServerConfigActionError(
+          'Returned configuration backup belonged to a different server instance. Reload and try again.',
+        );
+        return outcome;
+      }
       setServerConfigLastRestore(outcome.result);
       setServerConfigState({
         mode: outcome.mode,
@@ -780,6 +868,9 @@ export default function App() {
     if (!mountedRef.current || seq !== startupConfigSeqRef.current) {
       return;
     }
+    if (next.snapshot && next.snapshot.instanceId !== instanceId) {
+      return;
+    }
     setStartupConfigState(next);
   }, []);
 
@@ -797,6 +888,12 @@ export default function App() {
       if (outcome.error || !outcome.result) {
         setStartupConfigActionError(
           outcome.error?.message ?? 'Could not save startup settings.',
+        );
+        return outcome;
+      }
+      if (outcome.result.snapshot.instanceId !== payload.instanceId) {
+        setStartupConfigActionError(
+          'Returned startup settings belonged to a different server instance. Reload and try again.',
         );
         return outcome;
       }
@@ -988,10 +1085,279 @@ export default function App() {
     [],
   );
 
+  const handleRefreshConnectivity = useCallback(async (instanceId: string) => {
+    const seq = ++connectivitySeqRef.current;
+    setConnectivityState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await fetchNetworkConnectivitySnapshot(instanceId);
+    if (!mountedRef.current || seq !== connectivitySeqRef.current) {
+      return;
+    }
+    if (next.snapshot && next.snapshot.instanceId !== instanceId) {
+      return;
+    }
+    setConnectivityState(next);
+  }, []);
+
+  const handleRefreshBackups = useCallback(async (instanceId: string) => {
+    const seq = ++backupsSeqRef.current;
+    setBackupsState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await fetchBackupOverview(instanceId);
+    if (!mountedRef.current || seq !== backupsSeqRef.current) {
+      return;
+    }
+    if (next.snapshot && next.snapshot.instanceId !== instanceId) {
+      return;
+    }
+    setBackupsState(next);
+  }, []);
+
+  const handleRefreshExtensions = useCallback(async () => {
+    const seq = ++extensionsSeqRef.current;
+    setExtensionsState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await discoverExtensions();
+    if (!mountedRef.current || seq !== extensionsSeqRef.current) {
+      return;
+    }
+    setExtensionsState(next);
+  }, []);
+
+  const handleRefreshAppSettings = useCallback(async () => {
+    const seq = ++appSettingsSeqRef.current;
+    setAppSettingsState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+    const next = await fetchAppSettings();
+    if (!mountedRef.current || seq !== appSettingsSeqRef.current) {
+      return;
+    }
+    setAppSettingsState(next);
+  }, []);
+
+  const handleSaveAppSettings = useCallback(
+    async (input: SaveAppSettingsInput) => {
+      const seq = ++appSettingsSeqRef.current;
+      setAppSettingsState((prev) => ({
+        ...prev,
+        saving: true,
+        error: null,
+      }));
+      const outcome = await saveAppSettings(input);
+      if (!mountedRef.current || seq !== appSettingsSeqRef.current) {
+        return outcome;
+      }
+      if (outcome.error || !outcome.snapshot) {
+        setAppSettingsState((prev) => ({
+          ...prev,
+          mode: outcome.mode,
+          saving: false,
+          error: outcome.error,
+        }));
+        return outcome;
+      }
+      setAppSettingsDirty(false);
+      setAppSettingsState({
+        mode: outcome.mode,
+        loading: false,
+        saving: false,
+        resetting: false,
+        snapshot: outcome.snapshot,
+        error: null,
+      });
+      return outcome;
+    },
+    [],
+  );
+
+  const handleResetAppSettings = useCallback(async (userConfirmed: boolean) => {
+    const seq = ++appSettingsSeqRef.current;
+    setAppSettingsState((prev) => ({
+      ...prev,
+      resetting: true,
+      error: null,
+    }));
+    const outcome = await resetAppSettings(userConfirmed);
+    if (!mountedRef.current || seq !== appSettingsSeqRef.current) {
+      return outcome;
+    }
+    if (outcome.error || !outcome.snapshot) {
+      setAppSettingsState((prev) => ({
+        ...prev,
+        mode: outcome.mode,
+        resetting: false,
+        error: outcome.error,
+      }));
+      return outcome;
+    }
+    setAppSettingsDirty(false);
+    setAppSettingsState({
+      mode: outcome.mode,
+      loading: false,
+      saving: false,
+      resetting: false,
+      snapshot: outcome.snapshot,
+      error: null,
+    });
+    return outcome;
+  }, []);
+
+  const handleCreateBackup = useCallback(
+    async (payload: CreateBackupPayload) => {
+      const seq = ++backupsSeqRef.current;
+      setBackupActionBusy(true);
+      const outcome = await createInstanceBackup(payload);
+      if (mountedRef.current) {
+        setBackupActionBusy(false);
+        if (seq === backupsSeqRef.current) {
+          void handleRefreshBackups(payload.instanceId);
+          void refreshInstanceLifecycle(payload.instanceId);
+          void refreshInstances();
+        }
+      }
+      return outcome;
+    },
+    [handleRefreshBackups, refreshInstanceLifecycle, refreshInstances],
+  );
+
+  const handleInspectBackup = useCallback(
+    async (instanceId: string, backupId: string) => {
+      return fetchBackupDetails(instanceId, backupId);
+    },
+    [],
+  );
+
+  const handleVerifyBackup = useCallback(
+    async (instanceId: string, backupId: string) => {
+      const seq = ++backupsSeqRef.current;
+      setBackupActionBusy(true);
+      const outcome = await verifyInstanceBackup(instanceId, backupId);
+      if (mountedRef.current) {
+        setBackupActionBusy(false);
+        if (seq === backupsSeqRef.current) {
+          void handleRefreshBackups(instanceId);
+        }
+      }
+      return outcome;
+    },
+    [handleRefreshBackups],
+  );
+
+  const handleDeleteBackup = useCallback(
+    async (payload: DeleteBackupPayload) => {
+      const seq = ++backupsSeqRef.current;
+      setBackupActionBusy(true);
+      const outcome = await deleteInstanceBackup(payload);
+      if (mountedRef.current) {
+        setBackupActionBusy(false);
+        if (seq === backupsSeqRef.current) {
+          void handleRefreshBackups(payload.instanceId);
+        }
+      }
+      return outcome;
+    },
+    [handleRefreshBackups],
+  );
+
+  const handleUpdateBackupPreferences = useCallback(
+    async (payload: UpdateBackupPreferencesPayload) => {
+      const seq = ++backupsSeqRef.current;
+      const outcome = await updateBackupPreferences(payload);
+      if (
+        mountedRef.current &&
+        seq === backupsSeqRef.current &&
+        outcome.preferences
+      ) {
+        const nextPrefs = outcome.preferences;
+        setBackupsState((prev) =>
+          prev.snapshot && prev.snapshot.instanceId === payload.instanceId
+            ? {
+                ...prev,
+                snapshot: {
+                  ...prev.snapshot,
+                  preferences: nextPrefs,
+                },
+              }
+            : prev,
+        );
+      }
+      return outcome;
+    },
+    [],
+  );
+
+  const handleRunScheduledBackup = useCallback(
+    async (instanceId: string) => {
+      if (scheduledInFlightRef.current) {
+        return {
+          mode: (isTauriRuntime() ? 'tauri-desktop' : 'browser-preview') as
+            | 'tauri-desktop'
+            | 'browser-preview',
+          outcome: null,
+          error: {
+            code: 'BACKUP_BUSY',
+            message: 'A scheduled backup check is already in progress.',
+          },
+        };
+      }
+      scheduledInFlightRef.current = true;
+      const seq = ++backupsSeqRef.current;
+      setBackupActionBusy(true);
+      try {
+        const outcome = await runScheduledBackup(instanceId);
+        if (mountedRef.current) {
+          setBackupActionBusy(false);
+          if (seq === backupsSeqRef.current) {
+            void handleRefreshBackups(instanceId);
+          }
+        }
+        return outcome;
+      } finally {
+        scheduledInFlightRef.current = false;
+        if (mountedRef.current) {
+          setBackupActionBusy(false);
+        }
+      }
+    },
+    [handleRefreshBackups],
+  );
+
+  const handleRestoreBackup = useCallback(
+    async (payload: RestoreBackupPayload) => {
+      const seq = ++backupsSeqRef.current;
+      setBackupActionBusy(true);
+      const outcome = await restoreInstanceBackup(payload);
+      if (mountedRef.current) {
+        setBackupActionBusy(false);
+        if (seq === backupsSeqRef.current) {
+          void handleRefreshBackups(payload.instanceId);
+          void refreshInstanceLifecycle(payload.instanceId);
+          void refreshInstances();
+        }
+      }
+      return outcome;
+    },
+    [handleRefreshBackups, refreshInstanceLifecycle, refreshInstances],
+  );
+
   useEffect(() => {
     serverConfigSeqRef.current += 1;
     startupConfigSeqRef.current += 1;
     playerAdminSeqRef.current += 1;
+    connectivitySeqRef.current += 1;
+    backupsSeqRef.current += 1;
     setServerConfigSaving(false);
     setServerConfigRestoring(false);
     setServerConfigLastSave(null);
@@ -1019,9 +1385,30 @@ export default function App() {
       snapshot: null,
       error: null,
     }));
+    setConnectivityState((connPrev) => ({
+      ...connPrev,
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+    setBackupsState((bkPrev) => ({
+      ...bkPrev,
+      loading: false,
+      snapshot: null,
+      error: null,
+    }));
+    setBackupActionBusy(false);
   }, [selectedLifecycleInstanceId]);
 
   useEffect(() => {
+    if (
+      activeSectionId === 'configuration' &&
+      selectedLifecycleInstanceId &&
+      isTauriRuntime()
+    ) {
+      void handleReloadServerConfig(selectedLifecycleInstanceId);
+      void handleReloadStartupConfig(selectedLifecycleInstanceId);
+    }
     if (
       activeSectionId === 'players' &&
       selectedLifecycleInstanceId &&
@@ -1029,21 +1416,101 @@ export default function App() {
     ) {
       void handleRefreshPlayerAdmin(selectedLifecycleInstanceId, false);
     }
-  }, [activeSectionId, handleRefreshPlayerAdmin, selectedLifecycleInstanceId]);
+    if (
+      activeSectionId === 'connectivity' &&
+      selectedLifecycleInstanceId &&
+      isTauriRuntime()
+    ) {
+      void handleRefreshConnectivity(selectedLifecycleInstanceId);
+    }
+    if (
+      activeSectionId === 'backups' &&
+      selectedLifecycleInstanceId &&
+      isTauriRuntime()
+    ) {
+      void handleRefreshBackups(selectedLifecycleInstanceId);
+    }
+    if (activeSectionId === 'extensions' && isTauriRuntime()) {
+      void handleRefreshExtensions();
+    }
+    if (activeSectionId === 'settings' && isTauriRuntime()) {
+      void handleRefreshAppSettings();
+    }
+    return () => {
+      if (activeSectionId === 'configuration') {
+        serverConfigSeqRef.current += 1;
+        startupConfigSeqRef.current += 1;
+      }
+      if (activeSectionId === 'connectivity') {
+        connectivitySeqRef.current += 1;
+      }
+      if (activeSectionId === 'backups') {
+        backupsSeqRef.current += 1;
+      }
+      if (activeSectionId === 'extensions') {
+        extensionsSeqRef.current += 1;
+      }
+    };
+  }, [
+    activeSectionId,
+    handleRefreshAppSettings,
+    handleRefreshBackups,
+    handleRefreshConnectivity,
+    handleRefreshExtensions,
+    handleRefreshPlayerAdmin,
+    handleReloadServerConfig,
+    handleReloadStartupConfig,
+    selectedLifecycleInstanceId,
+  ]);
+
+  // Gentle 60-second in-app backup schedule check (only while SHADOW is open in Tauri runtime).
+  useEffect(() => {
+    if (!isTauriRuntime() || !selectedLifecycleInstanceId) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const snap = backupsState.snapshot;
+      if (
+        !snap ||
+        snap.instanceId !== selectedLifecycleInstanceId ||
+        backupActionBusy ||
+        scheduledInFlightRef.current ||
+        !snap.preferences.scheduleEnabled ||
+        snap.preferences.nextScheduledEpochMs === null
+      ) {
+        return;
+      }
+      if (Date.now() >= snap.preferences.nextScheduledEpochMs) {
+        void handleRunScheduledBackup(selectedLifecycleInstanceId);
+      }
+    }, 60_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [
+    backupActionBusy,
+    backupsState.snapshot,
+    handleRunScheduledBackup,
+    selectedLifecycleInstanceId,
+  ]);
 
   const handleSelectSection = useCallback(
     (nextSectionId: WorkspaceSectionId) => {
-      if (
-        activeSectionId === 'instances' &&
-        nextSectionId !== 'instances' &&
-        serverConfigDirty
-      ) {
+      const leavingDirtyConfig =
+        (activeSectionId === 'instances' || activeSectionId === 'configuration') &&
+        nextSectionId !== activeSectionId &&
+        serverConfigDirty;
+      const leavingDirtySettings =
+        activeSectionId === 'settings' &&
+        nextSectionId !== 'settings' &&
+        appSettingsDirty;
+      if (leavingDirtyConfig || leavingDirtySettings) {
         setPendingSectionSwitch(nextSectionId);
         return;
       }
       setActiveSectionId(nextSectionId);
     },
-    [activeSectionId, serverConfigDirty],
+    [activeSectionId, appSettingsDirty, serverConfigDirty],
   );
 
   const handleStartPaperDownload = useCallback(
@@ -1935,12 +2402,49 @@ export default function App() {
     void refreshProfileState();
     void refreshReadinessSnapshot();
     void refreshInstances();
+    void handleRefreshAppSettings();
   }, [
     refreshBridge,
     refreshProfileState,
     refreshReadinessSnapshot,
     refreshInstances,
+    handleRefreshAppSettings,
   ]);
+
+  // Apply saved defaultLaunchSection once for returning desktop users after onboarding completes.
+  useEffect(() => {
+    if (
+      appliedLaunchSectionRef.current ||
+      !isTauriRuntime() ||
+      profileState.loading ||
+      appSettingsState.loading ||
+      !profileState.startup ||
+      shouldShowOnboardingOnStartup(profileState.startup) ||
+      !appSettingsState.snapshot ||
+      appSettingsState.snapshot.status === 'corrupted'
+    ) {
+      return;
+    }
+    appliedLaunchSectionRef.current = true;
+    const preferred = toWorkspaceSectionId(
+      appSettingsState.snapshot.settings.defaultLaunchSection,
+    );
+    if (preferred !== DEFAULT_SECTION_ID) {
+      setActiveSectionId(preferred);
+    }
+  }, [
+    appSettingsState.loading,
+    appSettingsState.snapshot,
+    profileState.loading,
+    profileState.startup,
+  ]);
+
+  const defaultAdvancedMode =
+    appSettingsState.snapshot?.settings.defaultWorkspaceMode === 'advanced';
+  const defaultMemoryMinMb =
+    appSettingsState.snapshot?.settings.defaultMemoryMinMb;
+  const defaultMemoryMaxMb =
+    appSettingsState.snapshot?.settings.defaultMemoryMaxMb;
 
   const activeSection = getSectionById(activeSectionId);
   const localProfile = profileState.startup?.profile ?? null;
@@ -2156,6 +2660,8 @@ export default function App() {
               defaultIncludePrereleases={Boolean(
                 localProfile?.preferences.showPrereleasePapermc,
               )}
+              defaultMemoryMinMb={defaultMemoryMinMb}
+              defaultMemoryMaxMb={defaultMemoryMaxMb}
               lifecycleState={instanceLifecycleState}
               paperDownloadState={paperDownloadState}
               consoleState={instanceConsoleState}
@@ -2233,6 +2739,40 @@ export default function App() {
               }
               onOpenInstances={() => handleSelectSection('instances')}
             />
+          ) : activeSection.id === 'configuration' ? (
+            <ServerConfigurationView
+              section={activeSection}
+              instancesState={instancesState}
+              selectedInstanceId={selectedLifecycleInstanceId}
+              lifecycleState={instanceLifecycleState}
+              configState={serverConfigState}
+              configSaving={serverConfigSaving}
+              configRestoring={serverConfigRestoring}
+              configLastSaveResult={serverConfigLastSave}
+              configLastRestoreResult={serverConfigLastRestore}
+              configActionError={serverConfigActionError}
+              startupConfigState={startupConfigState}
+              startupConfigSaving={startupConfigSaving}
+              startupConfigLastSaveResult={startupConfigLastSave}
+              startupConfigActionError={startupConfigActionError}
+              onSelectInstance={handleSelectInstanceForLifecycle}
+              onReloadConfig={handleReloadServerConfig}
+              onSaveConfig={handleSaveServerConfig}
+              onRestoreConfigBackup={handleRestoreServerConfigBackup}
+              onClearConfigFeedback={() => {
+                setServerConfigActionError(null);
+                setServerConfigLastSave(null);
+                setServerConfigLastRestore(null);
+              }}
+              onConfigDirtyChange={setServerConfigDirty}
+              onReloadStartupConfig={handleReloadStartupConfig}
+              onSaveStartupConfig={handleSaveStartupConfig}
+              onClearStartupConfigFeedback={() => {
+                setStartupConfigActionError(null);
+                setStartupConfigLastSave(null);
+              }}
+              onOpenInstances={() => handleSelectSection('instances')}
+            />
           ) : activeSection.id === 'players' ? (
             <PlayerAdminView
               section={activeSection}
@@ -2251,6 +2791,55 @@ export default function App() {
               onKickPlayer={handleKickPlayer}
               onManageBan={handleManageBan}
               onOpenInstances={() => handleSelectSection('instances')}
+            />
+          ) : activeSection.id === 'connectivity' ? (
+            <ConnectivityView
+              section={activeSection}
+              instancesState={instancesState}
+              selectedInstanceId={selectedLifecycleInstanceId}
+              connectivityState={connectivityState}
+              defaultAdvancedMode={defaultAdvancedMode}
+              onSelectInstance={handleSelectInstanceForLifecycle}
+              onRefreshDiagnostics={(id) => void handleRefreshConnectivity(id)}
+              onOpenInstances={() => handleSelectSection('instances')}
+            />
+          ) : activeSection.id === 'backups' ? (
+            <BackupsView
+              section={activeSection}
+              instancesState={instancesState}
+              selectedInstanceId={selectedLifecycleInstanceId}
+              backupsState={backupsState}
+              actionBusy={backupActionBusy}
+              defaultAdvancedMode={defaultAdvancedMode}
+              onSelectInstance={handleSelectInstanceForLifecycle}
+              onRefreshOverview={(id) => void handleRefreshBackups(id)}
+              onCreateBackup={handleCreateBackup}
+              onInspectBackup={handleInspectBackup}
+              onVerifyBackup={handleVerifyBackup}
+              onDeleteBackup={handleDeleteBackup}
+              onUpdatePreferences={handleUpdateBackupPreferences}
+              onRunScheduledNow={handleRunScheduledBackup}
+              onRestoreBackup={handleRestoreBackup}
+              onOpenInstances={() => handleSelectSection('instances')}
+            />
+          ) : activeSection.id === 'extensions' ? (
+            <ExtensionsView
+              section={activeSection}
+              extensionsState={extensionsState}
+              defaultAdvancedMode={defaultAdvancedMode}
+              onRefresh={() => void handleRefreshExtensions()}
+            />
+          ) : activeSection.id === 'settings' ? (
+            <SettingsView
+              section={activeSection}
+              settingsState={appSettingsState}
+              localProfile={localProfile}
+              defaultAdvancedMode={defaultAdvancedMode}
+              onRefresh={() => void handleRefreshAppSettings()}
+              onSave={handleSaveAppSettings}
+              onReset={handleResetAppSettings}
+              onOpenProfileEditor={() => setProfileEditorOpen(true)}
+              onDirtyChange={setAppSettingsDirty}
             />
           ) : (
             <PlannedModuleView
@@ -2312,8 +2901,9 @@ export default function App() {
             </div>
             <div className="p-4 space-y-4">
               <p className="text-[#9AA3AD] leading-relaxed">
-                You have unsaved edits in server configuration or startup settings.
-                Leaving Server Instances will discard those edits.
+                {activeSectionId === 'settings'
+                  ? 'You have unsaved edits in Application Settings. Leaving Application Settings will discard those edits.'
+                  : `You have unsaved edits in server configuration or startup settings. Leaving ${activeSection.label} will discard those edits.`}
               </p>
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#262B31]">
                 <button
@@ -2328,7 +2918,11 @@ export default function App() {
                   onClick={() => {
                     const target = pendingSectionSwitch;
                     setPendingSectionSwitch(null);
-                    setServerConfigDirty(false);
+                    if (activeSectionId === 'settings') {
+                      setAppSettingsDirty(false);
+                    } else {
+                      setServerConfigDirty(false);
+                    }
                     setActiveSectionId(target);
                   }}
                   className="px-3.5 py-1.5 rounded-[3px] text-[12px] font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-[#101214]"

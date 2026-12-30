@@ -69,6 +69,8 @@ interface InstancesViewProps {
   javaScanState: JavaScanState;
   selectedPaperVersion: string | null;
   defaultIncludePrereleases: boolean;
+  defaultMemoryMinMb?: number;
+  defaultMemoryMaxMb?: number;
   lifecycleState?: InstanceLifecycleStateBundle;
   paperDownloadState?: PaperServerDownloadState;
   consoleState?: InstanceConsoleState;
@@ -141,6 +143,8 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   javaScanState,
   selectedPaperVersion,
   defaultIncludePrereleases,
+  defaultMemoryMinMb,
+  defaultMemoryMaxMb,
   lifecycleState,
   paperDownloadState,
   consoleState,
@@ -1163,6 +1167,8 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
           javaScanState={javaScanState}
           selectedPaperVersion={selectedPaperVersion}
           defaultIncludePrereleases={defaultIncludePrereleases}
+          defaultMemoryMinMb={defaultMemoryMinMb}
+          defaultMemoryMaxMb={defaultMemoryMaxMb}
           saving={instancesState.mutating}
           submitError={instancesState.error?.message ?? null}
           onFetchPaperVersions={onFetchPaperVersions}
