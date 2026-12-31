@@ -186,12 +186,8 @@ pub fn assess_compatibility(
     let assessments: Vec<JavaVersionCompatibilityAssessment> = candidates
         .iter()
         .map(|candidate| {
-            let assessed = assess_single_candidate(
-                version_id,
-                minimum_java_version,
-                documented,
-                candidate,
-            );
+            let assessed =
+                assess_single_candidate(version_id, minimum_java_version, documented, candidate);
             match assessed.status {
                 CompatibilityAssessmentStatus::Compatible => compatible_count += 1,
                 CompatibilityAssessmentStatus::Incompatible => incompatible_count += 1,
@@ -447,24 +443,63 @@ mod tests {
 
         let report_1_21 = assess_compatibility("1.21.11", Some(21), &candidates);
         assert_eq!(report_1_21.overall_status, OverallJavaCompatibility::Ready);
-        assert_eq!(report_1_21.recommended_installation_id.as_deref(), Some("j21"));
+        assert_eq!(
+            report_1_21.recommended_installation_id.as_deref(),
+            Some("j21")
+        );
 
-        assert_eq!(report_1_21.assessments[0].executable_validity, JavaValidationStatus::DetectedValid);
-        assert_eq!(report_1_21.assessments[0].minimum_requirement_met, Some(false));
-        assert_eq!(report_1_21.assessments[0].compatibility_confidence, CompatibilityConfidence::Incompatible);
-        assert_eq!(report_1_21.assessments[0].status, CompatibilityAssessmentStatus::Incompatible);
+        assert_eq!(
+            report_1_21.assessments[0].executable_validity,
+            JavaValidationStatus::DetectedValid
+        );
+        assert_eq!(
+            report_1_21.assessments[0].minimum_requirement_met,
+            Some(false)
+        );
+        assert_eq!(
+            report_1_21.assessments[0].compatibility_confidence,
+            CompatibilityConfidence::Incompatible
+        );
+        assert_eq!(
+            report_1_21.assessments[0].status,
+            CompatibilityAssessmentStatus::Incompatible
+        );
 
-        assert_eq!(report_1_21.assessments[1].executable_validity, JavaValidationStatus::DetectedValid);
-        assert_eq!(report_1_21.assessments[1].minimum_requirement_met, Some(true));
+        assert_eq!(
+            report_1_21.assessments[1].executable_validity,
+            JavaValidationStatus::DetectedValid
+        );
+        assert_eq!(
+            report_1_21.assessments[1].minimum_requirement_met,
+            Some(true)
+        );
         assert!(report_1_21.assessments[1].matches_recommended);
-        assert_eq!(report_1_21.assessments[1].compatibility_confidence, CompatibilityConfidence::Confirmed);
-        assert_eq!(report_1_21.assessments[1].status, CompatibilityAssessmentStatus::Compatible);
+        assert_eq!(
+            report_1_21.assessments[1].compatibility_confidence,
+            CompatibilityConfidence::Confirmed
+        );
+        assert_eq!(
+            report_1_21.assessments[1].status,
+            CompatibilityAssessmentStatus::Compatible
+        );
 
-        assert_eq!(report_1_21.assessments[2].executable_validity, JavaValidationStatus::DetectedValid);
-        assert_eq!(report_1_21.assessments[2].minimum_requirement_met, Some(true));
+        assert_eq!(
+            report_1_21.assessments[2].executable_validity,
+            JavaValidationStatus::DetectedValid
+        );
+        assert_eq!(
+            report_1_21.assessments[2].minimum_requirement_met,
+            Some(true)
+        );
         assert!(!report_1_21.assessments[2].matches_recommended);
-        assert_eq!(report_1_21.assessments[2].compatibility_confidence, CompatibilityConfidence::Unknown);
-        assert_eq!(report_1_21.assessments[2].status, CompatibilityAssessmentStatus::Unknown);
+        assert_eq!(
+            report_1_21.assessments[2].compatibility_confidence,
+            CompatibilityConfidence::Unknown
+        );
+        assert_eq!(
+            report_1_21.assessments[2].status,
+            CompatibilityAssessmentStatus::Unknown
+        );
     }
 
     #[test]
@@ -489,30 +524,59 @@ mod tests {
         ];
 
         let report = assess_compatibility("1.21.4", Some(21), &candidates);
-        assert_eq!(report.overall_status, OverallJavaCompatibility::NeedsVerification);
-        assert_eq!(report.assessments[0].executable_validity, JavaValidationStatus::Invalid);
+        assert_eq!(
+            report.overall_status,
+            OverallJavaCompatibility::NeedsVerification
+        );
+        assert_eq!(
+            report.assessments[0].executable_validity,
+            JavaValidationStatus::Invalid
+        );
         assert_eq!(report.assessments[0].minimum_requirement_met, None);
-        assert_eq!(report.assessments[0].compatibility_confidence, CompatibilityConfidence::Unknown);
-        assert_eq!(report.assessments[0].status, CompatibilityAssessmentStatus::ExecutableInvalid);
+        assert_eq!(
+            report.assessments[0].compatibility_confidence,
+            CompatibilityConfidence::Unknown
+        );
+        assert_eq!(
+            report.assessments[0].status,
+            CompatibilityAssessmentStatus::ExecutableInvalid
+        );
 
-        assert_eq!(report.assessments[1].executable_validity, JavaValidationStatus::Unverified);
-        assert_eq!(report.assessments[1].status, CompatibilityAssessmentStatus::Unknown);
+        assert_eq!(
+            report.assessments[1].executable_validity,
+            JavaValidationStatus::Unverified
+        );
+        assert_eq!(
+            report.assessments[1].status,
+            CompatibilityAssessmentStatus::Unknown
+        );
     }
 
     #[test]
     fn returns_unknown_when_api_minimum_java_is_missing_instead_of_guessing() {
         let candidates = vec![valid_java("j21", 21)];
         let report = assess_compatibility("27.0-experimental", None, &candidates);
-        assert_eq!(report.overall_status, OverallJavaCompatibility::NeedsVerification);
+        assert_eq!(
+            report.overall_status,
+            OverallJavaCompatibility::NeedsVerification
+        );
         assert_eq!(report.assessments[0].minimum_requirement_met, None);
-        assert_eq!(report.assessments[0].compatibility_confidence, CompatibilityConfidence::Unknown);
-        assert!(report.assessments[0].explanation.contains("without guessing"));
+        assert_eq!(
+            report.assessments[0].compatibility_confidence,
+            CompatibilityConfidence::Unknown
+        );
+        assert!(report.assessments[0]
+            .explanation
+            .contains("without guessing"));
     }
 
     #[test]
     fn handles_legacy_1_7_10_minimum_6_and_1_20_4_minimum_17() {
         let legacy_report = assess_compatibility("1.7.10", Some(6), &[valid_java("j8", 8)]);
-        assert_eq!(legacy_report.assessments[0].status, CompatibilityAssessmentStatus::Compatible);
+        assert_eq!(
+            legacy_report.assessments[0].status,
+            CompatibilityAssessmentStatus::Compatible
+        );
         assert!(legacy_report.assessments[0].matches_recommended);
 
         let report_1_20_4 = assess_compatibility(
@@ -521,7 +585,10 @@ mod tests {
             &[valid_java("j17", 17), valid_java("j21", 21)],
         );
         assert_eq!(report_1_20_4.compatible_count, 2);
-        assert_eq!(report_1_20_4.recommended_installation_id.as_deref(), Some("j21"));
+        assert_eq!(
+            report_1_20_4.recommended_installation_id.as_deref(),
+            Some("j21")
+        );
         assert!(!report_1_20_4.assessments[0].matches_recommended);
         assert!(report_1_20_4.assessments[1].matches_recommended);
     }

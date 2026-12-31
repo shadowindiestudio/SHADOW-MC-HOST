@@ -166,7 +166,10 @@ fn validate_loaded_settings(settings: &AppSettings) -> AppResult<()> {
             settings.schema_version
         )));
     }
-    validate_app_settings_values(settings.default_memory_min_mb, settings.default_memory_max_mb)
+    validate_app_settings_values(
+        settings.default_memory_min_mb,
+        settings.default_memory_max_mb,
+    )
 }
 
 fn unique_sibling_path(settings_dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
@@ -593,11 +596,8 @@ mod tests {
 
     fn make_temp_dir(tag: &str) -> PathBuf {
         let seq = SETTINGS_OP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "shadow_s161_{tag}_{}_{}",
-            std::process::id(),
-            seq
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("shadow_s161_{tag}_{}_{}", std::process::id(), seq));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
@@ -625,8 +625,14 @@ mod tests {
         )
         .expect("save settings");
         assert_eq!(saved.status, AppSettingsLoadStatus::Loaded);
-        assert_eq!(saved.settings.default_workspace_mode, DefaultWorkspaceMode::Advanced);
-        assert_eq!(saved.settings.default_launch_section, DefaultLaunchSection::Configuration);
+        assert_eq!(
+            saved.settings.default_workspace_mode,
+            DefaultWorkspaceMode::Advanced
+        );
+        assert_eq!(
+            saved.settings.default_launch_section,
+            DefaultLaunchSection::Configuration
+        );
 
         let reloaded = load_app_settings_from_dir(&dir);
         assert_eq!(reloaded.status, AppSettingsLoadStatus::Loaded);
@@ -712,11 +718,15 @@ mod tests {
         .expect("reset confirmed");
         assert_eq!(reset.status, AppSettingsLoadStatus::Loaded);
         assert_eq!(reset.settings.default_memory_min_mb, DEFAULT_MEMORY_MIN_MB);
-        let has_backup = fs::read_dir(&settings_dir)
-            .unwrap()
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().contains("app_settings_backup"));
-        assert!(has_backup, "expected damaged settings backup to be preserved");
+        let has_backup = fs::read_dir(&settings_dir).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains("app_settings_backup")
+        });
+        assert!(
+            has_backup,
+            "expected damaged settings backup to be preserved"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -764,7 +774,11 @@ mod tests {
 
         let r1 = h1.join().unwrap();
         let r2 = h2.join().unwrap();
-        assert_ne!(r1.is_ok(), r2.is_ok(), "exactly one concurrent writer must win");
+        assert_ne!(
+            r1.is_ok(),
+            r2.is_ok(),
+            "exactly one concurrent writer must win"
+        );
         let loser = r1.err().or_else(|| r2.err()).unwrap();
         assert_eq!(loser.code(), "STATE_CONFLICT");
 

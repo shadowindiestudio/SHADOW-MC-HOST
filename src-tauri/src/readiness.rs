@@ -97,7 +97,10 @@ pub fn detect_webview2_in_roots(
     let mut best: Option<((u32, u32, u32, u32), String)> = None;
 
     for root in roots {
-        let app_dir = root.join("Microsoft").join("EdgeWebView").join("Application");
+        let app_dir = root
+            .join("Microsoft")
+            .join("EdgeWebView")
+            .join("Application");
         if !app_dir.is_dir() {
             continue;
         }
@@ -198,10 +201,7 @@ pub fn probe_storage_readiness(base_data_dir: &Path) -> (ReadinessCheckStatus, S
         );
     }
 
-    let probe_path = profile_dir.join(format!(
-        ".readiness_probe.{}.tmp",
-        std::process::id()
-    ));
+    let probe_path = profile_dir.join(format!(".readiness_probe.{}.tmp", std::process::id()));
     let write_res = (|| -> std::io::Result<()> {
         let mut f = OpenOptions::new()
             .write(true)
@@ -328,7 +328,10 @@ mod tests {
 
         // Empty root: unverified when running inside desktop shell, missing outside
         let unverified = detect_webview2_in_roots(&[dir.clone()], true);
-        assert_eq!(unverified.detection_state, WebView2DetectionState::Unverified);
+        assert_eq!(
+            unverified.detection_state,
+            WebView2DetectionState::Unverified
+        );
         assert_eq!(unverified.readiness_status, ReadinessCheckStatus::Unknown);
 
         let missing = detect_webview2_in_roots(&[dir.clone()], false);

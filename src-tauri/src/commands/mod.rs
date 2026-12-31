@@ -1,11 +1,13 @@
 use crate::app_info::{get_foundation_info, AppFoundationInfo};
+use crate::connectivity::{
+    get_network_connectivity_snapshot_in_dir, GetNetworkConnectivitySnapshotInput,
+    NetworkConnectivitySnapshot,
+};
 use crate::error::{AppError, AppResult};
 use crate::java_compatibility::{
     assess_compatibility, JavaCompatibilityCandidate, PaperJavaCompatibilityReport,
 };
-use crate::java_detection::{
-    scan_java_installations_with_managed_root, JavaScanReport,
-};
+use crate::java_detection::{scan_java_installations_with_managed_root, JavaScanReport};
 use crate::java_installer::{
     resolve_managed_java_root, GetJavaInstallOptionsInput, JavaInstallJobStatus,
     JavaInstallManager, JavaInstallOptionsReport, OperationIdInput, StartJavaInstallInput,
@@ -14,6 +16,12 @@ use crate::papermc::{
     get_papermc_version_details as fetch_papermc_version_details,
     get_papermc_versions as fetch_papermc_versions, validate_minecraft_version, PaperCacheState,
     PaperVersionBuildsReport, PaperVersionsCatalog,
+};
+use crate::player_admin::{
+    get_player_admin_snapshot_in_dir, kick_online_player_in_dir, manage_operator_in_dir,
+    manage_player_ban_in_dir, manage_whitelist_in_dir, query_online_players_in_dir,
+    GetPlayerAdminSnapshotInput, KickOnlinePlayerInput, ManageOperatorInput, ManagePlayerBanInput,
+    ManageWhitelistInput, PlayerActionResult, PlayerAdminSnapshot, QueryOnlinePlayersInput,
 };
 use crate::prerequisites::{
     build_prerequisites_report, EvaluatePrerequisitesInput, PrerequisitesReport,
@@ -27,6 +35,12 @@ use crate::readiness::{
     check_papermc_network_availability as probe_papermc_network,
     get_system_readiness_snapshot_in_dir, NetworkAvailabilityReport, SystemReadinessSnapshot,
 };
+use crate::server_config::{
+    list_server_config_backups_in_dir, load_server_properties_in_dir,
+    restore_server_properties_backup_in_dir, save_server_properties_in_dir, ConfigBackupEntry,
+    RestoreServerPropertiesInput, RestoreServerPropertiesResult, SaveServerPropertiesInput,
+    SaveServerPropertiesResult, ServerPropertiesSnapshot,
+};
 use crate::server_instances::{
     create_server_instance_in_dir, delete_server_instance_in_dir, list_server_instances_in_dir,
     open_instance_folder_in_dir, read_instance_record_in_dir, recover_instance_metadata_in_dir,
@@ -34,17 +48,6 @@ use crate::server_instances::{
     validate_instance_id, verify_existing_instance_containment, CreateServerInstanceInput,
     DeleteServerInstanceInput, DeleteServerInstanceResult, InstanceIdInput,
     ServerInstanceMutationResult, ServerInstancesListReport, UpdateServerInstanceInput,
-};
-use crate::server_config::{
-    list_server_config_backups_in_dir, load_server_properties_in_dir,
-    restore_server_properties_backup_in_dir, save_server_properties_in_dir, ConfigBackupEntry,
-    RestoreServerPropertiesInput, RestoreServerPropertiesResult, SaveServerPropertiesInput,
-    SaveServerPropertiesResult, ServerPropertiesSnapshot,
-};
-use crate::startup_config::{
-    get_instance_startup_config_in_dir, save_instance_startup_config_in_dir,
-    InstanceStartupConfigSnapshot, SaveInstanceStartupConfigInput,
-    SaveInstanceStartupConfigResult,
 };
 use crate::server_lifecycle::{
     accept_instance_eula_in_dir, get_instance_lifecycle_snapshot_in_dir,
@@ -55,16 +58,9 @@ use crate::server_lifecycle::{
     ReadInstanceLogFileInput, SendServerCommandInput, SendServerCommandResult,
     ServerDownloadManager, ServerProcessManager, StartPaperDownloadInput,
 };
-use crate::player_admin::{
-    get_player_admin_snapshot_in_dir, kick_online_player_in_dir, manage_operator_in_dir,
-    manage_player_ban_in_dir, manage_whitelist_in_dir, query_online_players_in_dir,
-    GetPlayerAdminSnapshotInput, KickOnlinePlayerInput, ManageOperatorInput,
-    ManagePlayerBanInput, ManageWhitelistInput, PlayerActionResult, PlayerAdminSnapshot,
-    QueryOnlinePlayersInput,
-};
-use crate::connectivity::{
-    get_network_connectivity_snapshot_in_dir, GetNetworkConnectivitySnapshotInput,
-    NetworkConnectivitySnapshot,
+use crate::startup_config::{
+    get_instance_startup_config_in_dir, save_instance_startup_config_in_dir,
+    InstanceStartupConfigSnapshot, SaveInstanceStartupConfigInput, SaveInstanceStartupConfigResult,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
@@ -242,7 +238,12 @@ pub async fn get_java_install_options(
     let data_dir = resolve_app_data_dir(&app)?;
     let info = get_foundation_info();
     installer
-        .fetch_install_options(&data_dir, input.target_major_version, info.host_os, info.host_arch)
+        .fetch_install_options(
+            &data_dir,
+            input.target_major_version,
+            info.host_os,
+            info.host_arch,
+        )
         .await
 }
 
@@ -368,10 +369,7 @@ pub async fn delete_server_instance(
 }
 
 #[tauri::command]
-pub async fn open_instance_folder(
-    app: AppHandle,
-    input: InstanceIdInput,
-) -> AppResult<String> {
+pub async fn open_instance_folder(app: AppHandle, input: InstanceIdInput) -> AppResult<String> {
     let data_dir = resolve_app_data_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         open_instance_folder_in_dir(&data_dir, &input.instance_id)
@@ -403,8 +401,7 @@ pub async fn recover_instance_metadata(
         }
         if dm.is_instance_downloading(&valid_id) {
             return Err(AppError::Conflict(
-                "Wait for the PaperMC download to complete before recovering metadata."
-                    .to_string(),
+                "Wait for the PaperMC download to complete before recovering metadata.".to_string(),
             ));
         }
         let mut result = recover_instance_metadata_in_dir(&data_dir, &valid_id)?;
@@ -428,8 +425,8 @@ async fn resolve_instance_minimum_java(
         let root = resolve_instances_root(&data_dir_clone);
         let dir = resolve_managed_instance_dir(&root, &valid_id)?;
         let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
-        let record =
-            read_instance_record_in_dir(&canonical_dir, &valid_id).map_err(AppError::InvalidInput)?;
+        let record = read_instance_record_in_dir(&canonical_dir, &valid_id)
+            .map_err(AppError::InvalidInput)?;
         Ok(record.minecraft_version)
     })
     .await
@@ -535,9 +532,14 @@ pub async fn accept_instance_eula(
     tauri::async_runtime::spawn_blocking({
         let instance_id = valid_id.clone();
         move || {
-            let _op_guard =
-                ops.try_acquire_instance_mutation(&instance_id, "updating eula.txt")?;
-            accept_instance_eula_in_dir(&data_dir_accept, &instance_id, accepted, &pm_accept, &dm_accept)
+            let _op_guard = ops.try_acquire_instance_mutation(&instance_id, "updating eula.txt")?;
+            accept_instance_eula_in_dir(
+                &data_dir_accept,
+                &instance_id,
+                accepted,
+                &pm_accept,
+                &dm_accept,
+            )
         }
     })
     .await
@@ -608,7 +610,8 @@ pub async fn stop_server_instance(
     input: InstanceIdInput,
 ) -> AppResult<InstanceLifecycleSnapshot> {
     let data_dir = resolve_app_data_dir(&app)?;
-    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, true).await?;
+    let min_java =
+        resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, true).await?;
     let pm = process_manager.inner().clone();
     let instance_id = input.instance_id;
     tauri::async_runtime::spawn_blocking(move || {
@@ -626,7 +629,8 @@ pub async fn force_stop_server_instance(
     input: ForceStopServerInput,
 ) -> AppResult<InstanceLifecycleSnapshot> {
     let data_dir = resolve_app_data_dir(&app)?;
-    let min_java = resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, true).await?;
+    let min_java =
+        resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, true).await?;
     let pm = process_manager.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         pm.force_stop_server_instance(&data_dir, input, min_java)
@@ -756,10 +760,8 @@ pub async fn restore_server_properties_backup(
     let pm = process_manager.inner().clone();
     let ops = backup_ops.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _op_guard = ops.try_acquire_instance_mutation(
-            &valid_id,
-            "restoring a server.properties backup",
-        )?;
+        let _op_guard =
+            ops.try_acquire_instance_mutation(&valid_id, "restoring a server.properties backup")?;
         restore_server_properties_backup_in_dir(&data_dir, input, &pm)
     })
     .await
@@ -833,11 +835,9 @@ pub async fn query_online_players(
 ) -> AppResult<PlayerAdminSnapshot> {
     let data_dir = resolve_app_data_dir(&app)?;
     let pm = process_manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        query_online_players_in_dir(&data_dir, input, &pm)
-    })
-    .await
-    .map_err(|err| AppError::Internal(format!("Online player query failed: {err}")))?
+    tauri::async_runtime::spawn_blocking(move || query_online_players_in_dir(&data_dir, input, &pm))
+        .await
+        .map_err(|err| AppError::Internal(format!("Online player query failed: {err}")))?
 }
 
 #[tauri::command]
@@ -922,9 +922,7 @@ pub async fn get_network_connectivity_snapshot(
         get_network_connectivity_snapshot_in_dir(&data_dir, &input.instance_id, &pm)
     })
     .await
-    .map_err(|err| {
-        AppError::Internal(format!("Connectivity diagnostics task failed: {err}"))
-    })?
+    .map_err(|err| AppError::Internal(format!("Connectivity diagnostics task failed: {err}")))?
 }
 
 use crate::backups::{
@@ -964,9 +962,13 @@ pub async fn create_instance_backup(
     input: CreateBackupInput,
 ) -> AppResult<CreateBackupResult> {
     let data_dir = resolve_app_data_dir(&app)?;
-    let min_java =
-        resolve_instance_minimum_java(&data_dir, &cache, &input.instance_id, !input.restart_after_backup)
-            .await?;
+    let min_java = resolve_instance_minimum_java(
+        &data_dir,
+        &cache,
+        &input.instance_id,
+        !input.restart_after_backup,
+    )
+    .await?;
     let pm = process_manager.inner().clone();
     let dm = download_manager.inner().clone();
     let ops = backup_ops.inner().clone();
@@ -1125,4 +1127,3 @@ pub async fn reset_app_settings(
         .await
         .map_err(|err| AppError::Internal(format!("Application settings reset failed: {err}")))?
 }
-

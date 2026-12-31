@@ -133,8 +133,7 @@ fn executable_filename() -> &'static str {
 
 fn is_windows_store_alias(path: &Path) -> bool {
     let lower = path.to_string_lossy().to_lowercase();
-    lower.contains(r"\microsoft\windowsapps\")
-        || lower.contains("/microsoft/windowsapps/")
+    lower.contains(r"\microsoft\windowsapps\") || lower.contains("/microsoft/windowsapps/")
 }
 
 fn collect_java_candidates(
@@ -158,8 +157,7 @@ fn collect_java_candidates(
                         }
                         let bin_exe = path.join("bin").join(exe_name);
                         if bin_exe.exists() {
-                            raw_candidates
-                                .push((bin_exe, "App-Managed Java Runtime".to_string()));
+                            raw_candidates.push((bin_exe, "App-Managed Java Runtime".to_string()));
                         }
                     }
                 }
@@ -175,7 +173,10 @@ fn collect_java_candidates(
             let home_path = PathBuf::from(&trimmed);
             checked_locations.push(format!("JAVA_HOME ({})", home_path.display()));
             if home_path.is_absolute() {
-                raw_candidates.push((home_path.join("bin").join(exe_name), "JAVA_HOME".to_string()));
+                raw_candidates.push((
+                    home_path.join("bin").join(exe_name),
+                    "JAVA_HOME".to_string(),
+                ));
             }
         }
     } else {
@@ -374,8 +375,9 @@ fn inspect_candidate(candidate: &CandidateExecutable) -> JavaInstallation {
     match run_java_version_probe(&candidate.path, PROBE_TIMEOUT) {
         Ok((exit_success, combined_output)) => {
             if !exit_success {
-                let detail = summarize_diagnostic(&combined_output)
-                    .unwrap_or_else(|| "Java executable exited with a non-zero status.".to_string());
+                let detail = summarize_diagnostic(&combined_output).unwrap_or_else(|| {
+                    "Java executable exited with a non-zero status.".to_string()
+                });
                 return build_invalid_installation(id, exe_str, candidate.sources.clone(), detail);
             }
 
@@ -422,9 +424,7 @@ fn inspect_candidate(candidate: &CandidateExecutable) -> JavaInstallation {
                 }
             }
         }
-        Err(err_msg) => {
-            build_invalid_installation(id, exe_str, candidate.sources.clone(), err_msg)
-        }
+        Err(err_msg) => build_invalid_installation(id, exe_str, candidate.sources.clone(), err_msg),
     }
 }
 
@@ -745,7 +745,10 @@ Java HotSpot(TM) 64-Bit Server VM (build 25.412-b08, mixed mode)
             sources: vec!["PATH".to_string()],
         };
         let alias_result = inspect_candidate(&alias);
-        assert_eq!(alias_result.validation_status, JavaValidationStatus::Invalid);
+        assert_eq!(
+            alias_result.validation_status,
+            JavaValidationStatus::Invalid
+        );
         assert!(alias_result
             .diagnostic_message
             .as_deref()
@@ -782,10 +785,7 @@ Java HotSpot(TM) 64-Bit Server VM (build 25.412-b08, mixed mode)
 
         let script_path = env::temp_dir().join("shadow_mc_host_timeout_probe.sh");
         if std::fs::write(&script_path, "#!/bin/sh\nsleep 2\n").is_ok() {
-            let _ = std::fs::set_permissions(
-                &script_path,
-                std::fs::Permissions::from_mode(0o700),
-            );
+            let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700));
             let res = run_java_version_probe(&script_path, Duration::from_millis(60));
             let _ = std::fs::remove_file(&script_path);
             assert!(res.is_err());

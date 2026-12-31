@@ -2,8 +2,8 @@ use crate::error::{AppError, AppResult};
 use crate::server_instances::{
     instance_io_lock, read_instance_record_in_dir, resolve_instances_root,
     resolve_managed_instance_dir, validate_instance_id, validate_memory_bounds,
-    verify_existing_instance_containment, write_instance_record_atomically,
-    ServerInstanceRecord, ServerInstancesListReport,
+    verify_existing_instance_containment, write_instance_record_atomically, ServerInstanceRecord,
+    ServerInstancesListReport,
 };
 use crate::server_lifecycle::ServerProcessManager;
 use serde::{Deserialize, Serialize};
@@ -271,7 +271,10 @@ fn validate_single_jvm_arg(raw: &str) -> AppResult<String> {
     if arg == "-server" || arg == "-Xnoclassgc" {
         return Ok(arg.to_string());
     }
-    if let Some(size) = arg.strip_prefix("-Xss").or_else(|| arg.strip_prefix("-Xmn")) {
+    if let Some(size) = arg
+        .strip_prefix("-Xss")
+        .or_else(|| arg.strip_prefix("-Xmn"))
+    {
         if is_valid_mem_size_token(size) {
             return Ok(arg.to_string());
         }
@@ -654,7 +657,8 @@ pub fn save_instance_startup_config_in_dir(
         current.memory_max_mb = memory_max_mb;
         current.startup_preset = input.startup_preset;
         current.jvm_args = validated_args;
-        current.updated_at_epoch_ms = current_epoch_ms().max(current.updated_at_epoch_ms.saturating_add(1));
+        current.updated_at_epoch_ms =
+            current_epoch_ms().max(current.updated_at_epoch_ms.saturating_add(1));
         write_instance_record_atomically(&canonical_dir, &current)?;
     }
 
@@ -764,18 +768,14 @@ mod tests {
         }
 
         // Conflicting GC selectors rejected
-        assert!(validate_jvm_args(&[
-            "-XX:+UseG1GC".to_string(),
-            "-XX:+UseZGC".to_string(),
-        ])
-        .is_err());
+        assert!(
+            validate_jvm_args(&["-XX:+UseG1GC".to_string(), "-XX:+UseZGC".to_string(),]).is_err()
+        );
 
         // Duplicates rejected
-        assert!(validate_jvm_args(&[
-            "-XX:+UseG1GC".to_string(),
-            "-XX:+useg1gc".to_string(),
-        ])
-        .is_err());
+        assert!(
+            validate_jvm_args(&["-XX:+UseG1GC".to_string(), "-XX:+useg1gc".to_string(),]).is_err()
+        );
     }
 
     #[test]
@@ -790,7 +790,10 @@ mod tests {
         assert_eq!(args[0], "-Xms2048M");
         assert_eq!(args[1], "-Xmx4096M");
         assert!(args.contains(&"-XX:+UseG1GC".to_string()));
-        assert_eq!(&args[args.len() - 3..], &["-jar", "paper-1.21.4-120.jar", "nogui"]);
+        assert_eq!(
+            &args[args.len() - 3..],
+            &["-jar", "paper-1.21.4-120.jar", "nogui"]
+        );
     }
 
     #[test]
@@ -841,7 +844,10 @@ mod tests {
                 memory_min_mb: 2048,
                 memory_max_mb: 4096,
                 startup_preset: StartupPreset::Custom,
-                jvm_args: vec!["-XX:+UseG1GC".to_string(), "-XX:MaxGCPauseMillis=100".to_string()],
+                jvm_args: vec![
+                    "-XX:+UseG1GC".to_string(),
+                    "-XX:MaxGCPauseMillis=100".to_string(),
+                ],
                 expected_updated_at_epoch_ms: inst.updated_at_epoch_ms,
                 user_confirmed: true,
             },

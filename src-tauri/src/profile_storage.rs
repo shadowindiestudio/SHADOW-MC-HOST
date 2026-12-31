@@ -299,11 +299,7 @@ fn unique_sibling_path(profile_dir: &Path, suffix: &str) -> PathBuf {
 ///
 /// NOTE: On Windows NTFS, the two-step rename fallback is not guaranteed crash-atomic if power is
 /// lost between the two renames (same platform limitation tracked under `S08-005`).
-fn replace_file_safely(
-    profile_dir: &Path,
-    tmp_path: &Path,
-    profile_file: &Path,
-) -> AppResult<()> {
+fn replace_file_safely(profile_dir: &Path, tmp_path: &Path, profile_file: &Path) -> AppResult<()> {
     match fs::rename(tmp_path, profile_file) {
         Ok(()) => Ok(()),
         Err(primary_err) => {
@@ -370,8 +366,7 @@ fn write_store_atomically(
 
     if profile_file.parent() != Some(profile_dir) {
         return Err(AppError::Internal(
-            "Refused to write profile outside dedicated application profile directory."
-                .to_string(),
+            "Refused to write profile outside dedicated application profile directory.".to_string(),
         ));
     }
 
@@ -424,9 +419,7 @@ fn load_profile_state_unlocked(base_data_dir: &Path) -> StartupProfileState {
             profile_file_path,
             profile: None,
             onboarding_draft: None,
-            corruption_error: Some(format!(
-                "Unsafe local profile directory detected: {err}"
-            )),
+            corruption_error: Some(format!("Unsafe local profile directory detected: {err}")),
         };
     }
 
@@ -1187,7 +1180,10 @@ mod tests {
 
         let reset_err = reset_corrupted_profile_in_dir(&dir).unwrap_err();
         assert_eq!(reset_err.code(), "INVALID_INPUT");
-        assert_eq!(fs::read_to_string(&outside_file).expect("still intact"), "{}");
+        assert_eq!(
+            fs::read_to_string(&outside_file).expect("still intact"),
+            "{}"
+        );
 
         let _ = fs::remove_file(&profile_file);
         let _ = fs::remove_dir_all(&outside);
@@ -1208,7 +1204,10 @@ mod tests {
             .corruption_error
             .as_deref()
             .is_some_and(|m| m.contains("maximum supported size")));
-        assert_eq!(fs::metadata(&profile_file).expect("preserved").len(), oversized.len() as u64);
+        assert_eq!(
+            fs::metadata(&profile_file).expect("preserved").len(),
+            oversized.len() as u64
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

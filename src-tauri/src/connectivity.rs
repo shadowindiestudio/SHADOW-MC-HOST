@@ -241,9 +241,7 @@ pub fn is_usable_private_lan_ipv4(ip: Ipv4Addr) -> bool {
         return false;
     }
     // Strictly allow RFC 1918 private LAN ranges only.
-    o[0] == 10
-        || (o[0] == 172 && (16..=31).contains(&o[1]))
-        || (o[0] == 192 && o[1] == 168)
+    o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
 }
 
 pub fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
@@ -313,7 +311,10 @@ fn parse_strict_cidr_ip(raw_cidr: &str) -> Option<IpAddr> {
     }
 }
 
-pub fn parse_server_port_setting(raw_port: Option<&str>, props_present: bool) -> (Option<u16>, bool, bool) {
+pub fn parse_server_port_setting(
+    raw_port: Option<&str>,
+    props_present: bool,
+) -> (Option<u16>, bool, bool) {
     if !props_present {
         return (Some(DEFAULT_MINECRAFT_PORT), true, true);
     }
@@ -410,7 +411,8 @@ fn run_fixed_readonly_command(
     if !executable.is_absolute() {
         return Err("Refused to execute a non-absolute binary path.".to_string());
     }
-    let meta = fs::symlink_metadata(executable).map_err(|e| format!("Executable unavailable: {e}"))?;
+    let meta =
+        fs::symlink_metadata(executable).map_err(|e| format!("Executable unavailable: {e}"))?;
     if is_symlink_or_reparse_point(&meta) {
         return Err("Refused to execute a symbolic link or reparse point.".to_string());
     }
@@ -533,7 +535,9 @@ fn is_likely_virtual_adapter_name(name: &str) -> bool {
         || lower.contains("docker")
 }
 
-pub fn parse_windows_ipconfig_interfaces(output: &str) -> (Vec<LanInterfaceCandidate>, Vec<String>) {
+pub fn parse_windows_ipconfig_interfaces(
+    output: &str,
+) -> (Vec<LanInterfaceCandidate>, Vec<String>) {
     let (ifaces, skipped, _recognized) = parse_windows_ipconfig_interfaces_checked(output);
     (ifaces, skipped)
 }
@@ -764,7 +768,9 @@ fn detect_lan_interfaces() -> LanDiagnostics {
             confidence: DetectionConfidence::None,
             interfaces: Vec::new(),
             multiple_interfaces_detected: false,
-            summary: "Read-only LAN adapter enumeration is implemented for Windows 10/11 desktop hosts.".to_string(),
+            summary:
+                "Read-only LAN adapter enumeration is implemented for Windows 10/11 desktop hosts."
+                    .to_string(),
             evidence: Vec::new(),
             unknown_reasons: vec![format!("Host OS '{}' is not Windows.", env::consts::OS)],
         }
@@ -772,7 +778,12 @@ fn detect_lan_interfaces() -> LanDiagnostics {
 }
 
 pub fn parse_tailscale_status_json(raw_json: &str) -> PrivateNetworkDiagnostics {
-    let base = |status, confidence, summary: String, unknown_reasons: Vec<String>, evidence: Vec<String>, addresses: Vec<String>| {
+    let base = |status,
+                confidence,
+                summary: String,
+                unknown_reasons: Vec<String>,
+                evidence: Vec<String>,
+                addresses: Vec<String>| {
         let primary_address = addresses
             .iter()
             .find(|a| a.parse::<Ipv4Addr>().is_ok())
@@ -798,7 +809,8 @@ pub fn parse_tailscale_status_json(raw_json: &str) -> PrivateNetworkDiagnostics 
         return base(
             PrivateNetworkClientStatus::InstalledStatusUnknown,
             DetectionConfidence::Low,
-            "Tailscale appears to be installed, but its status output could not be parsed.".to_string(),
+            "Tailscale appears to be installed, but its status output could not be parsed."
+                .to_string(),
             vec!["tailscale status --json did not return valid JSON.".to_string()],
             Vec::new(),
             Vec::new(),
@@ -978,7 +990,12 @@ pub fn parse_zerotier_status_json(
     info_json: &str,
     networks_json: Option<&str>,
 ) -> PrivateNetworkDiagnostics {
-    let base = |status, confidence, summary: String, unknown_reasons: Vec<String>, evidence: Vec<String>, addresses: Vec<String>| {
+    let base = |status,
+                confidence,
+                summary: String,
+                unknown_reasons: Vec<String>,
+                evidence: Vec<String>,
+                addresses: Vec<String>| {
         let primary_address = addresses
             .iter()
             .find(|a| a.parse::<Ipv4Addr>().is_ok())
@@ -1004,7 +1021,8 @@ pub fn parse_zerotier_status_json(
         return base(
             PrivateNetworkClientStatus::InstalledStatusUnknown,
             DetectionConfidence::Low,
-            "ZeroTier appears to be installed, but its status output could not be parsed.".to_string(),
+            "ZeroTier appears to be installed, but its status output could not be parsed."
+                .to_string(),
             vec!["zerotier-cli info did not return valid JSON.".to_string()],
             Vec::new(),
             Vec::new(),
@@ -1016,7 +1034,8 @@ pub fn parse_zerotier_status_json(
         return base(
             PrivateNetworkClientStatus::InstalledDisconnected,
             DetectionConfidence::Medium,
-            "ZeroTier is installed, but reports that it is currently offline/disconnected.".to_string(),
+            "ZeroTier is installed, but reports that it is currently offline/disconnected."
+                .to_string(),
             Vec::new(),
             vec!["info.online=false (node ID and secrets intentionally discarded).".to_string()],
             Vec::new(),
@@ -1048,7 +1067,8 @@ pub fn parse_zerotier_status_json(
         return base(
             PrivateNetworkClientStatus::InstalledStatusUnknown,
             DetectionConfidence::Low,
-            "ZeroTier appears online, but its joined network output could not be parsed.".to_string(),
+            "ZeroTier appears online, but its joined network output could not be parsed."
+                .to_string(),
             vec!["zerotier-cli -j listnetworks did not return a valid JSON array.".to_string()],
             vec!["info.online=true.".to_string()],
             Vec::new(),
@@ -1067,7 +1087,9 @@ pub fn parse_zerotier_status_json(
         joined_ok = true;
         if let Some(assigned) = net.get("assignedAddresses").and_then(Value::as_array) {
             for entry in assigned {
-                let Some(raw_cidr) = entry.as_str() else { continue };
+                let Some(raw_cidr) = entry.as_str() else {
+                    continue;
+                };
                 let Some(ip) = parse_strict_cidr_ip(raw_cidr) else {
                     continue;
                 };
@@ -1216,9 +1238,10 @@ fn detect_zerotier() -> PrivateNetworkDiagnostics {
         }
     };
 
-    let nets_out = run_fixed_readonly_command(&cli_exe, &["-j", "listnetworks"], SUBPROCESS_TIMEOUT)
-        .ok()
-        .and_then(|(ok, stdout, _)| if ok { Some(stdout) } else { None });
+    let nets_out =
+        run_fixed_readonly_command(&cli_exe, &["-j", "listnetworks"], SUBPROCESS_TIMEOUT)
+            .ok()
+            .and_then(|(ok, stdout, _)| if ok { Some(stdout) } else { None });
 
     parse_zerotier_status_json(&info_out, nets_out.as_deref())
 }
@@ -1355,11 +1378,7 @@ pub fn parse_windows_netstat_listening(
 /// Decodes Linux `/proc/net/tcp` and `/proc/net/tcp6` local addresses.
 /// Linux formats IPv4 addresses as one host-endian 32-bit hex word and IPv6 addresses
 /// as four host-endian 32-bit hex words.
-fn parse_proc_net_tcp_listening(
-    content: &str,
-    target_port: u16,
-    is_v6: bool,
-) -> Option<String> {
+fn parse_proc_net_tcp_listening(content: &str, target_port: u16, is_v6: bool) -> Option<String> {
     for line in content.lines().skip(1) {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() < 4 || parts[3] != "0A" {
@@ -1406,7 +1425,13 @@ fn check_listening_state(
     lifecycle_state: InstanceLifecycleState,
     process_pid: Option<u32>,
     configured_port: Option<u16>,
-) -> (ListeningStatus, Option<String>, DetectionConfidence, Vec<String>, Option<String>) {
+) -> (
+    ListeningStatus,
+    Option<String>,
+    DetectionConfidence,
+    Vec<String>,
+    Option<String>,
+) {
     match lifecycle_state {
         InstanceLifecycleState::Starting => {
             return (
@@ -1414,7 +1439,10 @@ fn check_listening_state(
                 None,
                 DetectionConfidence::High,
                 vec!["Server lifecycle state is Starting.".to_string()],
-                Some("Wait until the server finishes starting before checking listening sockets.".to_string()),
+                Some(
+                    "Wait until the server finishes starting before checking listening sockets."
+                        .to_string(),
+                ),
             );
         }
         InstanceLifecycleState::Stopping => {
@@ -1442,7 +1470,10 @@ fn check_listening_state(
                 None,
                 DetectionConfidence::High,
                 vec!["Server process is not running.".to_string()],
-                Some("Start the server to verify whether it opens the configured TCP port.".to_string()),
+                Some(
+                    "Start the server to verify whether it opens the configured TCP port."
+                        .to_string(),
+                ),
             );
         }
     }
@@ -1453,7 +1484,10 @@ fn check_listening_state(
             None,
             DetectionConfidence::None,
             Vec::new(),
-            Some("Configured server-port is invalid, so listening state cannot be checked.".to_string()),
+            Some(
+                "Configured server-port is invalid, so listening state cannot be checked."
+                    .to_string(),
+            ),
         );
     };
 
@@ -1465,7 +1499,10 @@ fn check_listening_state(
                 None,
                 DetectionConfidence::None,
                 Vec::new(),
-                Some("System32\\netstat.exe was unavailable to inspect listening sockets.".to_string()),
+                Some(
+                    "System32\\netstat.exe was unavailable to inspect listening sockets."
+                        .to_string(),
+                ),
             );
         };
         match run_fixed_readonly_command(&netstat, &["-ano", "-p", "TCP"], SUBPROCESS_TIMEOUT) {
@@ -1483,7 +1520,10 @@ fn check_listening_state(
                     if addr.is_none() {
                         Some("netstat output could not be parsed reliably (empty or unrecognized/localized format).".to_string())
                     } else {
-                        Some("Could not match listening socket owner PID to this server instance.".to_string())
+                        Some(
+                            "Could not match listening socket owner PID to this server instance."
+                                .to_string(),
+                        )
                     }
                 } else {
                     None
@@ -1625,7 +1665,8 @@ pub fn build_method_suitabilities_with_bindings(
         if !server_running {
             return (
                 SuitabilityStatus::Unknown,
-                "Server is not running yet. Start the server to check active listening status.".to_string(),
+                "Server is not running yet. Start the server to check active listening status."
+                    .to_string(),
             );
         }
         if !client_connected {
@@ -1643,7 +1684,8 @@ pub fn build_method_suitabilities_with_bindings(
         if listening_status == ListeningStatus::NotListening {
             return (
                 SuitabilityStatus::Blocked,
-                "Server is running, but was not detected listening on the configured TCP port.".to_string(),
+                "Server is running, but was not detected listening on the configured TCP port."
+                    .to_string(),
             );
         }
         if matches!(
@@ -1957,7 +1999,9 @@ mod tests {
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(0, 0, 0, 0)));
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(169, 254, 10, 5)));
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(224, 0, 0, 1)));
-        assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(255, 255, 255, 255)));
+        assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(
+            255, 255, 255, 255
+        )));
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(100, 64, 1, 2)));
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(8, 8, 8, 8)));
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(172, 32, 0, 1)));
@@ -2050,8 +2094,11 @@ Ethernet adapter DisconnectedLink:
             PrivateNetworkClientStatus::InstalledDisconnected
         );
         assert_eq!(
-            parse_zerotier_status_json(info_ok, Some(r#"[{"status":"OK","assignedAddresses":[]}]"#))
-                .status,
+            parse_zerotier_status_json(
+                info_ok,
+                Some(r#"[{"status":"OK","assignedAddresses":[]}]"#)
+            )
+            .status,
             PrivateNetworkClientStatus::ConnectedNoAddress
         );
         assert_eq!(
@@ -2079,12 +2126,25 @@ Ethernet adapter DisconnectedLink:
             BindAddressKind::Invalid
         );
 
-        assert_eq!(parse_server_port_setting(None, false), (Some(25565), true, true));
-        assert_eq!(parse_server_port_setting(Some("0"), true), (None, false, false));
-        assert_eq!(parse_server_port_setting(Some("70000"), true), (None, false, false));
-        assert_eq!(parse_server_port_setting(Some("25566"), true), (Some(25566), true, false));
+        assert_eq!(
+            parse_server_port_setting(None, false),
+            (Some(25565), true, true)
+        );
+        assert_eq!(
+            parse_server_port_setting(Some("0"), true),
+            (None, false, false)
+        );
+        assert_eq!(
+            parse_server_port_setting(Some("70000"), true),
+            (None, false, false)
+        );
+        assert_eq!(
+            parse_server_port_setting(Some("25566"), true),
+            (Some(25566), true, false)
+        );
 
-        let (st, addr, _, _, _) = check_listening_state(InstanceLifecycleState::Stopped, None, Some(25565));
+        let (st, addr, _, _, _) =
+            check_listening_state(InstanceLifecycleState::Stopped, None, Some(25565));
         assert_eq!(st, ListeningStatus::ServerStopped);
         assert!(addr.is_none());
     }
@@ -2131,7 +2191,9 @@ Active Connections
         assert!(!is_tailscale_ipv4(Ipv4Addr::new(100, 128, 0, 0)));
 
         assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(100, 64, 0, 0)));
-        assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(100, 127, 255, 255)));
+        assert!(!is_usable_private_lan_ipv4(Ipv4Addr::new(
+            100, 127, 255, 255
+        )));
 
         let mapped: Ipv6Addr = "::ffff:192.168.1.5".parse().expect("ipv6");
         assert!(!is_usable_private_vpn_ipv6(mapped));
@@ -2166,7 +2228,8 @@ Ethernet-Adapter Ethernet:
     #[test]
     fn localized_or_empty_netstat_returns_unknown_and_detects_dual_and_conflict() {
         let localized = "  TCP    0.0.0.0:25565    0.0.0.0:0    ABHOEREN    4321\n";
-        let (loc_st, loc_addr, loc_ev) = parse_windows_netstat_listening(localized, 25565, Some(4321));
+        let (loc_st, loc_addr, loc_ev) =
+            parse_windows_netstat_listening(localized, 25565, Some(4321));
         assert_eq!(loc_st, ListeningStatus::Unknown);
         assert!(loc_addr.is_none());
         assert!(loc_ev.iter().any(|l| l.contains("unrecognized/localized")));
@@ -2195,7 +2258,8 @@ Ethernet-Adapter Ethernet:
             PrivateNetworkClientStatus::InstalledStatusUnknown
         );
 
-        let non_bool_online = r#"{"BackendState":"Running","Self":{"Online":"yes"},"TailscaleIPs":["100.88.12.34"]}"#;
+        let non_bool_online =
+            r#"{"BackendState":"Running","Self":{"Online":"yes"},"TailscaleIPs":["100.88.12.34"]}"#;
         assert_eq!(
             parse_tailscale_status_json(non_bool_online).status,
             PrivateNetworkClientStatus::InstalledStatusUnknown
@@ -2288,7 +2352,9 @@ Ethernet-Adapter Ethernet:
             &ts,
             &zt,
         );
-        assert!(loop_res.iter().all(|m| m.status == SuitabilityStatus::Blocked));
+        assert!(loop_res
+            .iter()
+            .all(|m| m.status == SuitabilityStatus::Blocked));
 
         // Pinned to LAN IP allows LAN (caution) and blocks Tailscale.
         let pin_res = build_method_suitabilities_with_bindings(
@@ -2303,7 +2369,10 @@ Ethernet-Adapter Ethernet:
             &zt,
         );
         let lan_m = pin_res.iter().find(|m| m.method == "lan").expect("lan");
-        let ts_m = pin_res.iter().find(|m| m.method == "tailscale").expect("ts");
+        let ts_m = pin_res
+            .iter()
+            .find(|m| m.method == "tailscale")
+            .expect("ts");
         assert_eq!(lan_m.status, SuitabilityStatus::Caution);
         assert_eq!(ts_m.status, SuitabilityStatus::Blocked);
     }
@@ -2331,7 +2400,8 @@ Ethernet-Adapter Ethernet:
         } else {
             "00000000000000000000000000000001"
         };
-        let loopback = format!("{header}   0: {loop_hex}:63DD 00000000000000000000000000000000:0000 0A\n");
+        let loopback =
+            format!("{header}   0: {loop_hex}:63DD 00000000000000000000000000000000:0000 0A\n");
         assert_eq!(
             parse_proc_net_tcp_listening(&loopback, 25565, true).as_deref(),
             Some("[::1]:25565")

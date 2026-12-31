@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::java_installer::{
-    is_symlink_or_reparse_point, validate_directory_chain_no_symlinks, verify_subtree_has_no_symlinks,
+    is_symlink_or_reparse_point, validate_directory_chain_no_symlinks,
+    verify_subtree_has_no_symlinks,
 };
 use crate::papermc::validate_minecraft_version;
 use crate::startup_config::{validate_startup_config, StartupPreset};
@@ -276,10 +277,7 @@ fn is_windows_store_alias_str(path_str: &str) -> bool {
 
 fn has_valid_java_executable_filename(path_str: &str) -> bool {
     let trimmed_end = path_str.trim_end_matches(['/', '\\']);
-    let file_name = trimmed_end
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("");
+    let file_name = trimmed_end.rsplit(['/', '\\']).next().unwrap_or("");
     if is_windows_drive_absolute_str(path_str) {
         file_name.eq_ignore_ascii_case("java.exe")
     } else {
@@ -288,12 +286,16 @@ fn has_valid_java_executable_filename(path_str: &str) -> bool {
 }
 
 fn normalize_comparable_path_str(raw: &str) -> String {
-    let stripped = if raw.len() > 4 && raw.starts_with(r"\\?\") && is_windows_drive_absolute_str(&raw[4..]) {
-        &raw[4..]
-    } else {
-        raw
-    };
-    stripped.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    let stripped =
+        if raw.len() > 4 && raw.starts_with(r"\\?\") && is_windows_drive_absolute_str(&raw[4..]) {
+            &raw[4..]
+        } else {
+            raw
+        };
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 fn validate_optional_java_selection(
@@ -460,9 +462,7 @@ pub(crate) fn verify_existing_instance_containment(
         ))
     })?;
     let canonical_dir = fs::canonicalize(instance_dir).map_err(|err| {
-        AppError::Internal(format!(
-            "Failed resolving server instance directory: {err}"
-        ))
+        AppError::Internal(format!("Failed resolving server instance directory: {err}"))
     })?;
 
     if canonical_dir.parent() != Some(canonical_root.as_path()) {
@@ -484,7 +484,8 @@ fn paths_match_expected(recorded: &str, expected: &Path) -> bool {
     if rec_norm == exp_norm {
         return true;
     }
-    if let (Ok(rec_canon), Ok(exp_canon)) = (fs::canonicalize(recorded), fs::canonicalize(expected)) {
+    if let (Ok(rec_canon), Ok(exp_canon)) = (fs::canonicalize(recorded), fs::canonicalize(expected))
+    {
         return rec_canon == exp_canon;
     }
     false
@@ -511,8 +512,7 @@ fn validate_record_integrity(
     validate_minecraft_version(&record.minecraft_version).map_err(|e| e.to_string())?;
     validate_memory_bounds(record.memory_min_mb, record.memory_max_mb)
         .map_err(|e| e.to_string())?;
-    validate_startup_config(record.startup_preset, &record.jvm_args)
-        .map_err(|e| e.to_string())?;
+    validate_startup_config(record.startup_preset, &record.jvm_args).map_err(|e| e.to_string())?;
     validate_paper_build_id(record.paper_build_id).map_err(|e| e.to_string())?;
     validate_optional_java_selection(
         record.selected_java_id.as_deref(),
@@ -535,7 +535,8 @@ fn validate_record_integrity(
     }
     if !paths_match_expected(&record.logs_directory, &instance_dir.join("logs")) {
         return Err(
-            "Instance metadata logsDirectory does not match the managed logs subfolder.".to_string(),
+            "Instance metadata logsDirectory does not match the managed logs subfolder."
+                .to_string(),
         );
     }
     if !paths_match_expected(&record.backups_directory, &instance_dir.join("backups")) {
@@ -639,7 +640,9 @@ pub(crate) fn write_instance_record_atomically(
     }
 
     let serialized = serde_json::to_string_pretty(record).map_err(|err| {
-        AppError::Internal(format!("Failed serializing server instance metadata: {err}"))
+        AppError::Internal(format!(
+            "Failed serializing server instance metadata: {err}"
+        ))
     })?;
 
     let tmp_path = unique_sibling_path(instance_dir, "tmp");
@@ -768,7 +771,9 @@ pub(crate) fn collect_instances_unlocked(
 
     validate_directory_chain_no_symlinks(instances_root)?;
     let root_meta = fs::symlink_metadata(instances_root).map_err(|err| {
-        AppError::Internal(format!("Could not inspect managed instances directory: {err}"))
+        AppError::Internal(format!(
+            "Could not inspect managed instances directory: {err}"
+        ))
     })?;
     if is_symlink_or_reparse_point(&root_meta) || !root_meta.is_dir() {
         return Err(AppError::Internal(
@@ -855,9 +860,7 @@ pub(crate) fn collect_instances_unlocked(
     })
 }
 
-pub fn list_server_instances_in_dir(
-    base_data_dir: &Path,
-) -> AppResult<ServerInstancesListReport> {
+pub fn list_server_instances_in_dir(base_data_dir: &Path) -> AppResult<ServerInstancesListReport> {
     let _guard = instance_io_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1005,8 +1008,8 @@ pub fn update_server_instance_in_dir(
         )));
     }
 
-    let current = read_instance_record_in_dir(&instance_dir, &instance_id)
-        .map_err(AppError::InvalidInput)?;
+    let current =
+        read_instance_record_in_dir(&instance_dir, &instance_id).map_err(AppError::InvalidInput)?;
 
     let updated = ServerInstanceRecord {
         schema_version: INSTANCE_SCHEMA_VERSION,
@@ -1055,8 +1058,8 @@ pub(crate) fn update_instance_lifecycle_in_dir(
     let instance_dir = resolve_managed_instance_dir(&instances_root, &valid_id)?;
     let canonical_dir = verify_existing_instance_containment(&instances_root, &instance_dir)?;
 
-    let mut current = read_instance_record_in_dir(&canonical_dir, &valid_id)
-        .map_err(AppError::InvalidInput)?;
+    let mut current =
+        read_instance_record_in_dir(&canonical_dir, &valid_id).map_err(AppError::InvalidInput)?;
 
     let build_id = match new_paper_build_id {
         Some(bid) => validate_paper_build_id(Some(bid))?,
@@ -1091,7 +1094,8 @@ pub fn recover_instance_metadata_in_dir(
         .or_else(|| find_latest_valid_rollback_file(&instance_dir, &valid_id))
         .ok_or_else(|| {
             AppError::InvalidInput(
-                "No verified rollback metadata file was found for this server instance.".to_string(),
+                "No verified rollback metadata file was found for this server instance."
+                    .to_string(),
             )
         })?;
 
@@ -1210,10 +1214,7 @@ pub fn to_explorer_compatible_path(canonical_dir: &Path) -> AppResult<PathBuf> {
     Ok(canonical_dir.to_path_buf())
 }
 
-pub fn open_instance_folder_in_dir(
-    base_data_dir: &Path,
-    instance_id: &str,
-) -> AppResult<String> {
+pub fn open_instance_folder_in_dir(base_data_dir: &Path, instance_id: &str) -> AppResult<String> {
     let valid_id = validate_instance_id(instance_id)?;
     let _guard = instance_io_lock()
         .lock()
@@ -1240,8 +1241,7 @@ pub fn open_instance_folder_in_dir(
     {
         let _ = explorer_path;
         Err(AppError::InvalidInput(
-            "Opening folders in Windows Explorer is only supported on Windows 10/11."
-                .to_string(),
+            "Opening folders in Windows Explorer is only supported on Windows 10/11.".to_string(),
         ))
     }
 }
@@ -1427,7 +1427,9 @@ mod tests {
             Some(21),
         )
         .is_err());
-        assert!(validate_optional_java_selection(Some("rel"), Some(r"bin\java.exe"), Some(21)).is_err());
+        assert!(
+            validate_optional_java_selection(Some("rel"), Some(r"bin\java.exe"), Some(21)).is_err()
+        );
         assert!(validate_optional_java_selection(
             Some(r"C:\Java\17\bin\java.exe"),
             Some(r"C:\Java\21\bin\java.exe"),

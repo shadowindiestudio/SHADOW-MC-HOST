@@ -241,7 +241,9 @@ pub fn validate_target_java_major(major: u32) -> AppResult<u32> {
 pub fn validate_approved_https_url(raw_url: &str) -> AppResult<reqwest::Url> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.len() > 1024 {
-        return Err(AppError::InvalidInput("Download URL is empty or too long.".to_string()));
+        return Err(AppError::InvalidInput(
+            "Download URL is empty or too long.".to_string(),
+        ));
     }
     let parsed = reqwest::Url::parse(trimmed)
         .map_err(|_| AppError::InvalidInput("Download URL is malformed.".to_string()))?;
@@ -273,7 +275,10 @@ fn validate_parsed_approved_url(url: &reqwest::Url) -> AppResult<()> {
         ));
     };
     let host_lower = host.to_ascii_lowercase();
-    if !APPROVED_DOWNLOAD_HOSTS.iter().any(|allowed| *allowed == host_lower) {
+    if !APPROVED_DOWNLOAD_HOSTS
+        .iter()
+        .any(|allowed| *allowed == host_lower)
+    {
         return Err(AppError::InvalidInput(format!(
             "Refused unapproved download host '{host_lower}'."
         )));
@@ -483,9 +488,9 @@ pub fn cleanup_stale_java_install_artifacts(
             Ok(entries) => {
                 for entry_res in entries {
                     let Ok(entry) = entry_res else {
-                        report
-                            .errors
-                            .push("Failed reading an entry in temporary download directory.".to_string());
+                        report.errors.push(
+                            "Failed reading an entry in temporary download directory.".to_string(),
+                        );
                         continue;
                     };
                     let path = entry.path();
@@ -533,9 +538,9 @@ pub fn cleanup_stale_java_install_artifacts(
             Ok(entries) => {
                 for entry_res in entries {
                     let Ok(entry) = entry_res else {
-                        report.errors.push(
-                            "Failed reading an entry in managed Java directory.".to_string(),
-                        );
+                        report
+                            .errors
+                            .push("Failed reading an entry in managed Java directory.".to_string());
                         continue;
                     };
                     let path = entry.path();
@@ -544,9 +549,9 @@ pub fn cleanup_stale_java_install_artifacts(
                         continue;
                     }
                     let Ok(meta) = fs::symlink_metadata(&path) else {
-                        report.errors.push(format!(
-                            "Could not inspect stale staging folder '{name}'."
-                        ));
+                        report
+                            .errors
+                            .push(format!("Could not inspect stale staging folder '{name}'."));
                         continue;
                     };
                     if is_symlink_or_reparse_point(&meta) {
@@ -573,9 +578,9 @@ pub fn cleanup_stale_java_install_artifacts(
                 }
             }
             Err(err) => {
-                report.errors.push(format!(
-                    "Could not scan managed Java directory: {err}"
-                ));
+                report
+                    .errors
+                    .push(format!("Could not scan managed Java directory: {err}"));
             }
         }
     }
@@ -833,9 +838,8 @@ pub fn extract_zip_safely(
     }
 
     validate_directory_chain_no_symlinks(staging_dir)?;
-    fs::create_dir_all(staging_dir).map_err(|err| {
-        AppError::Internal(format!("Could not prepare staging directory: {err}"))
-    })?;
+    fs::create_dir_all(staging_dir)
+        .map_err(|err| AppError::Internal(format!("Could not prepare staging directory: {err}")))?;
 
     let file = File::open(zip_path)
         .map_err(|err| AppError::Internal(format!("Could not open downloaded archive: {err}")))?;
@@ -949,9 +953,8 @@ pub fn extract_zip_safely(
         );
 
         let mut bounded_reader = entry.take(remaining_budget.saturating_add(1));
-        let copied = io::copy(&mut bounded_reader, &mut out_file).map_err(|err| {
-            AppError::Internal(format!("Failed extracting runtime file: {err}"))
-        })?;
+        let copied = io::copy(&mut bounded_reader, &mut out_file)
+            .map_err(|err| AppError::Internal(format!("Failed extracting runtime file: {err}")))?;
         out_file.flush().map_err(|err| {
             AppError::Internal(format!("Failed flushing extracted runtime file: {err}"))
         })?;
@@ -1015,9 +1018,7 @@ fn extract_and_validate_verified_archive_with_inspector(
 
     if let Err(err) = fs::rename(&staging_dir, dest_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
-        return Err(format!(
-            "Failed finalizing managed Java directory: {err}"
-        ));
+        return Err(format!("Failed finalizing managed Java directory: {err}"));
     }
 
     on_before_runtime_check();
@@ -1034,8 +1035,7 @@ fn extract_and_validate_verified_archive_with_inspector(
     if inspected.validation_status != JavaValidationStatus::DetectedValid {
         let _ = fs::remove_dir_all(dest_dir);
         return Err(inspected.diagnostic_message.unwrap_or_else(|| {
-            "Extracted Java executable failed post-install validation and was removed."
-                .to_string()
+            "Extracted Java executable failed post-install validation and was removed.".to_string()
         }));
     }
 
@@ -1299,10 +1299,7 @@ impl JavaInstallManager {
         }
     }
 
-    pub fn start_install(
-        &self,
-        input: StartJavaInstallInput,
-    ) -> AppResult<JavaInstallJobStatus> {
+    pub fn start_install(&self, input: StartJavaInstallInput) -> AppResult<JavaInstallJobStatus> {
         if !input.user_confirmed {
             return Err(AppError::InvalidInput(
                 "Explicit user confirmation is required before downloading or installing Java."
@@ -1411,7 +1408,10 @@ impl JavaInstallManager {
         Ok(initial_status)
     }
 
-    pub fn get_progress(&self, operation_id: Option<&str>) -> AppResult<Option<JavaInstallJobStatus>> {
+    pub fn get_progress(
+        &self,
+        operation_id: Option<&str>,
+    ) -> AppResult<Option<JavaInstallJobStatus>> {
         let guard = self
             .inner
             .lock()
@@ -1463,8 +1463,7 @@ impl JavaInstallManager {
         if let Some(active) = guard.current_job.as_ref() {
             if is_active_phase(active.status.phase) {
                 return Err(AppError::InvalidInput(
-                    "Cannot reset state while a Java installation is actively running."
-                        .to_string(),
+                    "Cannot reset state while a Java installation is actively running.".to_string(),
                 ));
             }
         }
@@ -1543,8 +1542,7 @@ async fn run_install_job(
         update_job_status(&inner, &operation_id, |s| {
             if is_cancel {
                 s.phase = JavaInstallPhase::Cancelled;
-                s.message =
-                    "Java download cancelled. Temporary files were cleaned up.".to_string();
+                s.message = "Java download cancelled. Temporary files were cleaned up.".to_string();
                 s.error_detail = None;
             } else {
                 s.phase = JavaInstallPhase::Failed;
@@ -1557,7 +1555,8 @@ async fn run_install_job(
 
     update_job_status(&inner, &operation_id, |s| {
         s.phase = JavaInstallPhase::VerifyingArchive;
-        s.message = "Verifying downloaded archive against published SHA-256 checksum...".to_string();
+        s.message =
+            "Verifying downloaded archive against published SHA-256 checksum...".to_string();
     });
 
     let dest_dir = PathBuf::from(&plan.destination_directory);
@@ -1635,8 +1634,7 @@ async fn run_install_job(
                 if is_cancel {
                     s.phase = JavaInstallPhase::Cancelled;
                     s.message =
-                        "Java installation cancelled and temporary files were removed."
-                            .to_string();
+                        "Java installation cancelled and temporary files were removed.".to_string();
                     s.error_detail = None;
                 } else {
                     s.phase = JavaInstallPhase::Failed;
@@ -1649,9 +1647,7 @@ async fn run_install_job(
             update_job_status(&inner, &operation_id, |s| {
                 s.phase = JavaInstallPhase::Failed;
                 s.message = "Background installation task stopped unexpectedly.".to_string();
-                s.error_detail = Some(
-                    "Internal installation worker did not complete.".to_string(),
-                );
+                s.error_detail = Some("Internal installation worker did not complete.".to_string());
             });
         }
     }
@@ -1708,17 +1704,13 @@ async fn stream_download_to_temp(
         return Err("CANCELLED_BY_USER".to_string());
     }
 
-    let mut response = client
-        .get(&plan.download_url)
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                "Java download timed out before completing.".to_string()
-            } else {
-                "Network connection failed while starting Java download.".to_string()
-            }
-        })?;
+    let mut response = client.get(&plan.download_url).send().await.map_err(|err| {
+        if err.is_timeout() {
+            "Java download timed out before completing.".to_string()
+        } else {
+            "Network connection failed while starting Java download.".to_string()
+        }
+    })?;
 
     if !response.status().is_success() {
         return Err(format!(
@@ -1746,10 +1738,9 @@ async fn stream_download_to_temp(
             return Err("CANCELLED_BY_USER".to_string());
         }
 
-        let maybe_chunk = response
-            .chunk()
-            .await
-            .map_err(|_| "Interrupted while streaming Java archive from official server.".to_string())?;
+        let maybe_chunk = response.chunk().await.map_err(|_| {
+            "Interrupted while streaming Java archive from official server.".to_string()
+        })?;
 
         let Some(chunk) = maybe_chunk else {
             break;
@@ -1771,7 +1762,12 @@ async fn stream_download_to_temp(
 
     writer
         .flush()
-        .and_then(|_| writer.into_inner().map_err(|e| e.into_error()).and_then(|f| f.sync_all()))
+        .and_then(|_| {
+            writer
+                .into_inner()
+                .map_err(|e| e.into_error())
+                .and_then(|f| f.sync_all())
+        })
         .map_err(|e| format!("Failed flushing downloaded archive to disk: {e}"))?;
 
     if downloaded != plan.download_size_bytes {
@@ -1827,7 +1823,10 @@ mod tests {
     #[test]
     fn rejects_unapproved_download_sources_and_non_https_urls() {
         assert!(validate_approved_https_url("https://api.adoptium.net/v3/assets").is_ok());
-        assert!(validate_approved_https_url("https://github.com/adoptium/temurin21-binaries/releases/download/x/y.zip").is_ok());
+        assert!(validate_approved_https_url(
+            "https://github.com/adoptium/temurin21-binaries/releases/download/x/y.zip"
+        )
+        .is_ok());
         assert!(validate_approved_https_url("http://api.adoptium.net/v3/assets").is_err());
         assert!(validate_approved_https_url("https://evil.example.com/java.zip").is_err());
         assert!(validate_approved_https_url("https://user:pass@github.com/x.zip").is_err());
@@ -1896,14 +1895,18 @@ mod tests {
         let zip_path = base.join("sample.zip");
         let _real_sha = write_test_zip(
             &zip_path,
-            &[("jdk-21/bin/java", b"#!/bin/sh\necho 'openjdk version \"21.0.5\"'\n")],
+            &[(
+                "jdk-21/bin/java",
+                b"#!/bin/sh\necho 'openjdk version \"21.0.5\"'\n",
+            )],
         );
         let wrong_sha = "0".repeat(64);
         let dest = managed.join("temurin-21-jre-x64");
         let cancel = AtomicBool::new(false);
 
-        let res =
-            verify_extract_and_validate_java_archive(&zip_path, &wrong_sha, 21, &managed, &dest, &cancel);
+        let res = verify_extract_and_validate_java_archive(
+            &zip_path, &wrong_sha, 21, &managed, &dest, &cancel,
+        );
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("checksum did not match"));
         assert!(!dest.exists());
@@ -1914,18 +1917,13 @@ mod tests {
 
     #[test]
     fn cancellation_cleans_up_staging_and_leaves_no_partial_install() {
-        let base = std::env::temp_dir().join(format!(
-            "shadow_mc_host_cancel_{}",
-            next_unique_id("t")
-        ));
+        let base =
+            std::env::temp_dir().join(format!("shadow_mc_host_cancel_{}", next_unique_id("t")));
         let managed = base.join("runtimes").join("java");
         fs::create_dir_all(&managed).expect("create managed");
 
         let zip_path = base.join("sample.zip");
-        let real_sha = write_test_zip(
-            &zip_path,
-            &[("jdk-21/bin/java", b"dummy")],
-        );
+        let real_sha = write_test_zip(&zip_path, &[("jdk-21/bin/java", b"dummy")]);
         let dest = managed.join("temurin-21-jre-x64");
         let cancel = AtomicBool::new(true);
 
@@ -1969,10 +1967,8 @@ mod tests {
     fn verifies_valid_extracted_runtime_on_unix_and_adds_to_managed_scan() {
         use std::os::unix::fs::PermissionsExt;
 
-        let base = std::env::temp_dir().join(format!(
-            "shadow_mc_host_valid_post_{}",
-            next_unique_id("t")
-        ));
+        let base =
+            std::env::temp_dir().join(format!("shadow_mc_host_valid_post_{}", next_unique_id("t")));
         let managed = base.join("runtimes").join("java");
         let zip_path = base.join("good_runtime.zip");
 
@@ -1995,9 +1991,15 @@ mod tests {
         // Confirm permissions preserved / executable ran
         let meta = fs::metadata(dest.join("bin").join("java")).expect("meta");
         assert_ne!(meta.permissions().mode() & 0o100, 0);
-        assert_eq!(installed.validation_status, JavaValidationStatus::DetectedValid);
+        assert_eq!(
+            installed.validation_status,
+            JavaValidationStatus::DetectedValid
+        );
         assert_eq!(installed.major_version, Some(21));
-        assert!(scan.installations.iter().any(|i| i.executable_path == installed.executable_path));
+        assert!(scan
+            .installations
+            .iter()
+            .any(|i| i.executable_path == installed.executable_path));
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -2069,10 +2071,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let res = extract_zip_safely(&zip_path, &staging, &cancel);
         assert!(res.is_err());
-        assert!(res
-            .unwrap_err()
-            .to_string()
-            .contains("case-colliding"));
+        assert!(res.unwrap_err().to_string().contains("case-colliding"));
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -2119,7 +2118,8 @@ mod tests {
                     vendor: Some("Eclipse Adoptium".to_string()),
                     runtime_name: Some("OpenJDK".to_string()),
                     architecture: Some("64-bit".to_string()),
-                    compatibility_status: crate::java_detection::PaperCompatibilityStatus::PendingTargetVersion,
+                    compatibility_status:
+                        crate::java_detection::PaperCompatibilityStatus::PendingTargetVersion,
                     compatibility_note: "ok".to_string(),
                     diagnostic_message: None,
                 }
@@ -2135,10 +2135,8 @@ mod tests {
 
     #[test]
     fn stale_artifact_cleanup_respects_active_age_unrelated_and_unsafe_paths() {
-        let base = std::env::temp_dir().join(format!(
-            "shadow_mc_host_cleanup_{}",
-            next_unique_id("t")
-        ));
+        let base =
+            std::env::temp_dir().join(format!("shadow_mc_host_cleanup_{}", next_unique_id("t")));
         let managed = base.join("runtimes").join("java");
         let temp_root = base.join("tmp");
         fs::create_dir_all(&managed).expect("managed");
@@ -2198,10 +2196,8 @@ mod tests {
 
     #[test]
     fn rejects_windows_reserved_trailing_dot_and_unicode_case_colliding_zip_entries() {
-        let base = std::env::temp_dir().join(format!(
-            "shadow_mc_host_zip_names_{}",
-            next_unique_id("t")
-        ));
+        let base =
+            std::env::temp_dir().join(format!("shadow_mc_host_zip_names_{}", next_unique_id("t")));
         fs::create_dir_all(&base).expect("base");
 
         // Windows reserved device name
@@ -2238,7 +2234,8 @@ mod tests {
             vendor: Some("Eclipse Adoptium".to_string()),
             runtime_name: Some("OpenJDK".to_string()),
             architecture: Some("64-bit".to_string()),
-            compatibility_status: crate::java_detection::PaperCompatibilityStatus::PendingTargetVersion,
+            compatibility_status:
+                crate::java_detection::PaperCompatibilityStatus::PendingTargetVersion,
             compatibility_note: "Compatibility will be checked against selected PaperMC version."
                 .to_string(),
             diagnostic_message: None,

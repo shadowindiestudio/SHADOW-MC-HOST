@@ -200,7 +200,11 @@ fn redact_sensitive_key_values(input: &str) -> String {
                 if value_len > 0 {
                     out.push_str(&slice[..prefix_end]);
                     // Preserve surrounding quotes when redacting JSON/quoted values.
-                    if let Some(q) = value_slice.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                    if let Some(q) = value_slice
+                        .chars()
+                        .next()
+                        .filter(|c| *c == '"' || *c == '\'')
+                    {
                         out.push(q);
                         out.push_str("[REDACTED]");
                         if value_len >= 2 && value_slice[..value_len].ends_with(q) {
@@ -352,20 +356,41 @@ mod tests {
         assert_eq!(AppError::Internal("x".into()).code(), "INTERNAL_ERROR");
         assert_eq!(AppError::InvalidInput("x".into()).code(), "INVALID_INPUT");
         assert_eq!(AppError::Network("x".into()).code(), "NETWORK_ERROR");
-        assert_eq!(AppError::ApiResponse("x".into()).code(), "API_RESPONSE_ERROR");
-        assert_eq!(AppError::VersionNotFound("x".into()).code(), "VERSION_NOT_FOUND");
-        assert_eq!(AppError::PermissionDenied("x".into()).code(), "PERMISSION_DENIED");
+        assert_eq!(
+            AppError::ApiResponse("x".into()).code(),
+            "API_RESPONSE_ERROR"
+        );
+        assert_eq!(
+            AppError::VersionNotFound("x".into()).code(),
+            "VERSION_NOT_FOUND"
+        );
+        assert_eq!(
+            AppError::PermissionDenied("x".into()).code(),
+            "PERMISSION_DENIED"
+        );
         assert_eq!(AppError::NotFound("x".into()).code(), "NOT_FOUND");
         assert_eq!(AppError::FileAccess("x".into()).code(), "FILE_ACCESS_ERROR");
-        assert_eq!(AppError::IntegrityError("x".into()).code(), "INTEGRITY_ERROR");
-        assert_eq!(AppError::Cancelled("x".into()).code(), "OPERATION_CANCELLED");
+        assert_eq!(
+            AppError::IntegrityError("x".into()).code(),
+            "INTEGRITY_ERROR"
+        );
+        assert_eq!(
+            AppError::Cancelled("x".into()).code(),
+            "OPERATION_CANCELLED"
+        );
         assert_eq!(AppError::Conflict("x".into()).code(), "STATE_CONFLICT");
-        assert_eq!(AppError::RecoveryRequired("x".into()).code(), "RECOVERY_REQUIRED");
+        assert_eq!(
+            AppError::RecoveryRequired("x".into()).code(),
+            "RECOVERY_REQUIRED"
+        );
         assert_eq!(
             AppError::UnsupportedEnvironment("x".into()).code(),
             "UNSUPPORTED_ENVIRONMENT"
         );
-        assert_eq!(AppError::OutcomeUnknown("x".into()).code(), "OUTCOME_UNKNOWN");
+        assert_eq!(
+            AppError::OutcomeUnknown("x".into()).code(),
+            "OUTCOME_UNKNOWN"
+        );
     }
 
     #[test]
@@ -401,7 +426,10 @@ mod tests {
             "rconBang!",
             "jwt.part.sig",
         ] {
-            assert!(!cleaned.contains(leaked), "leaked secret: {leaked} in {cleaned}");
+            assert!(
+                !cleaned.contains(leaked),
+                "leaked secret: {leaked} in {cleaned}"
+            );
         }
 
         // Ordinary prose without `=` / `:` separator or Bearer prefix must remain readable.

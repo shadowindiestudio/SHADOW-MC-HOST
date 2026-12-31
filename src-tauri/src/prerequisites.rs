@@ -135,8 +135,8 @@ pub fn build_prerequisites_report(
     let guided_supported =
         is_guided_java_install_supported(&readiness.host_os, &readiness.host_arch);
 
-    let validated_paper_version = selected_paper_version
-        .and_then(|v| validate_minecraft_version(v).ok());
+    let validated_paper_version =
+        selected_paper_version.and_then(|v| validate_minecraft_version(v).ok());
 
     let recommended_java_major =
         recommend_java_major_for_paper(validated_paper_version.as_deref(), minimum_java_version);
@@ -810,12 +810,27 @@ mod tests {
     #[test]
     fn active_install_hints_map_to_installing_verifying_failed_and_cancelled() {
         for (stage, expected) in [
-            (ActiveJavaInstallStage::Downloading, PrerequisiteStatus::Installing),
-            (ActiveJavaInstallStage::VerifyingArchive, PrerequisiteStatus::Verifying),
-            (ActiveJavaInstallStage::Installing, PrerequisiteStatus::Installing),
-            (ActiveJavaInstallStage::VerifyingRuntime, PrerequisiteStatus::Verifying),
+            (
+                ActiveJavaInstallStage::Downloading,
+                PrerequisiteStatus::Installing,
+            ),
+            (
+                ActiveJavaInstallStage::VerifyingArchive,
+                PrerequisiteStatus::Verifying,
+            ),
+            (
+                ActiveJavaInstallStage::Installing,
+                PrerequisiteStatus::Installing,
+            ),
+            (
+                ActiveJavaInstallStage::VerifyingRuntime,
+                PrerequisiteStatus::Verifying,
+            ),
             (ActiveJavaInstallStage::Failed, PrerequisiteStatus::Failed),
-            (ActiveJavaInstallStage::Cancelled, PrerequisiteStatus::Cancelled),
+            (
+                ActiveJavaInstallStage::Cancelled,
+                PrerequisiteStatus::Cancelled,
+            ),
         ] {
             let hint = JavaInstallSummaryHint {
                 stage,

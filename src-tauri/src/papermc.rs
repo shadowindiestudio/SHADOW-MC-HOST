@@ -248,8 +248,7 @@ fn current_epoch_ms() -> u64 {
 }
 
 pub const APPROVED_PAPERMC_API_HOSTS: &[&str] = &["fill.papermc.io"];
-pub const APPROVED_PAPERMC_DOWNLOAD_HOSTS: &[&str] =
-    &["fill.papermc.io", "fill-data.papermc.io"];
+pub const APPROVED_PAPERMC_DOWNLOAD_HOSTS: &[&str] = &["fill.papermc.io", "fill-data.papermc.io"];
 const MAX_PAPERMC_API_REDIRECTS: usize = 3;
 
 fn validate_parsed_url_with_allowlist(
@@ -343,11 +342,7 @@ pub fn validate_minecraft_version(raw: &str) -> AppResult<String> {
             "Minecraft version contains an invalid sequence.".to_string(),
         ));
     }
-    if !trimmed
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_digit)
-    {
+    if !trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit) {
         return Err(AppError::InvalidInput(
             "Minecraft version must begin with a version number.".to_string(),
         ));
@@ -508,7 +503,12 @@ pub async fn fetch_papermc_version_details_with_transport(
     let latest_build_id = builds.first().map(|b| b.id);
     let latest_stable_build_id = builds
         .iter()
-        .find(|b| matches!(b.channel, PaperBuildChannel::Stable | PaperBuildChannel::Recommended))
+        .find(|b| {
+            matches!(
+                b.channel,
+                PaperBuildChannel::Stable | PaperBuildChannel::Recommended
+            )
+        })
         .map(|b| b.id);
 
     Ok(PaperVersionBuildsReport {
@@ -650,7 +650,10 @@ pub fn parse_versions_catalog_json(
 
     let project_id = parsed.project.id.trim().to_string();
     let project_name = parsed.project.name.trim().to_string();
-    if project_id.is_empty() || project_name.is_empty() || !project_id.eq_ignore_ascii_case(PAPERMC_PROJECT_ID) {
+    if project_id.is_empty()
+        || project_name.is_empty()
+        || !project_id.eq_ignore_ascii_case(PAPERMC_PROJECT_ID)
+    {
         return Err(AppError::ApiResponse(
             "PaperMC API returned unexpected project metadata.".to_string(),
         ));
@@ -708,9 +711,7 @@ pub fn parse_version_details_json(
     expected_version: &str,
 ) -> AppResult<ParsedVersionDetails> {
     let parsed: RawVersionDetailsResponse = serde_json::from_str(raw).map_err(|_| {
-        AppError::ApiResponse(
-            "PaperMC version details payload could not be parsed.".to_string(),
-        )
+        AppError::ApiResponse("PaperMC version details payload could not be parsed.".to_string())
     })?;
 
     let version_id = validate_minecraft_version(&parsed.version.id).map_err(|_| {
@@ -728,7 +729,11 @@ pub fn parse_version_details_json(
                 .status
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            let mapped = match raw_status.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            let mapped = match raw_status
+                .as_deref()
+                .map(str::to_ascii_uppercase)
+                .as_deref()
+            {
                 Some("SUPPORTED") => PaperSupportStatus::Supported,
                 Some("UNSUPPORTED") => PaperSupportStatus::Unsupported,
                 _ => PaperSupportStatus::Unknown,
@@ -744,10 +749,7 @@ pub fn parse_version_details_json(
 
     let (minimum_java_version, recommended_flags_count) = match parsed.version.java {
         Some(java_meta) => {
-            let min = java_meta
-                .version
-                .and_then(|v| v.minimum)
-                .filter(|&m| m > 0);
+            let min = java_meta.version.and_then(|v| v.minimum).filter(|&m| m > 0);
             let flags_count = java_meta.flags.map(|f| f.recommended.len()).unwrap_or(0);
             (min, flags_count)
         }
@@ -859,7 +861,10 @@ mod tests {
     #[test]
     fn validates_minecraft_version_identifiers_safely() {
         assert_eq!(validate_minecraft_version(" 1.21.11 ").unwrap(), "1.21.11");
-        assert_eq!(validate_minecraft_version("26.3-rc-3").unwrap(), "26.3-rc-3");
+        assert_eq!(
+            validate_minecraft_version("26.3-rc-3").unwrap(),
+            "26.3-rc-3"
+        );
         assert!(validate_minecraft_version("").is_err());
         assert!(validate_minecraft_version("abc").is_err());
         assert!(validate_minecraft_version(&"1".repeat(33)).is_err());
@@ -910,7 +915,8 @@ mod tests {
             },
             "builds": null
         }"#;
-        let parsed_details = parse_version_details_json(details_null, "1.7.10").expect("null fields ok");
+        let parsed_details =
+            parse_version_details_json(details_null, "1.7.10").expect("null fields ok");
         assert_eq!(parsed_details.minimum_java_version, None);
         assert_eq!(parsed_details.support_end, None);
         assert_eq!(parsed_details.recommended_flags_count, 0);
@@ -932,15 +938,16 @@ mod tests {
     fn rejects_invalid_api_json_responses() {
         assert!(parse_versions_catalog_json("not json", 0).is_err());
         assert!(parse_versions_catalog_json(r#"{"versions":{}}"#, 0).is_err());
-        assert!(
-            parse_versions_catalog_json(
-                r#"{"project":{"id":"velocity","name":"Velocity"},"versions":{}}"#,
-                0
-            )
-            .is_err()
-        );
+        assert!(parse_versions_catalog_json(
+            r#"{"project":{"id":"velocity","name":"Velocity"},"versions":{}}"#,
+            0
+        )
+        .is_err());
         assert!(parse_version_details_json(r#"{"version":{"id":"1.20.4"}}"#, "1.21.4").is_err());
-        assert!(parse_builds_json(r#"[{"id":0,"time":"2026-01-01T00:00:00Z","channel":"STABLE"}]"#).is_err());
+        assert!(parse_builds_json(
+            r#"[{"id":0,"time":"2026-01-01T00:00:00Z","channel":"STABLE"}]"#
+        )
+        .is_err());
     }
 
     #[test]
@@ -991,12 +998,18 @@ mod tests {
         assert_eq!(builds.len(), 2);
         assert_eq!(builds[0].id, 133);
         assert_eq!(builds[0].channel, PaperBuildChannel::Stable);
-        assert_eq!(builds[0].file_name.as_deref(), Some("paper-1.21.11-133.jar"));
+        assert_eq!(
+            builds[0].file_name.as_deref(),
+            Some("paper-1.21.11-133.jar")
+        );
         assert_eq!(
             builds[0].download_url.as_deref(),
             Some("https://fill-data.papermc.io/v1/objects/abc123/paper-1.21.11-133.jar")
         );
-        assert_eq!(builds[0].latest_commit_summary.as_deref(), Some("Fix chunk loading bug"));
+        assert_eq!(
+            builds[0].latest_commit_summary.as_deref(),
+            Some("Fix chunk loading bug")
+        );
         assert_eq!(builds[1].id, 132);
         assert_eq!(builds[1].channel, PaperBuildChannel::Beta);
         assert!(validate_papermc_download_url("https://evil.example/paper.jar").is_err());
@@ -1045,16 +1058,22 @@ mod tests {
             }),
         };
 
-        let first = run_async(get_papermc_versions_with_transport(&cache, &transport, false))
-            .expect("first fetch");
+        let first = run_async(get_papermc_versions_with_transport(
+            &cache, &transport, false,
+        ))
+        .expect("first fetch");
         assert!(!first.from_cache);
 
-        let second = run_async(get_papermc_versions_with_transport(&cache, &transport, false))
-            .expect("cached fetch");
+        let second = run_async(get_papermc_versions_with_transport(
+            &cache, &transport, false,
+        ))
+        .expect("cached fetch");
         assert!(second.from_cache);
 
-        let third = run_async(get_papermc_versions_with_transport(&cache, &transport, true))
-            .expect("forced refresh");
+        let third = run_async(get_papermc_versions_with_transport(
+            &cache, &transport, true,
+        ))
+        .expect("forced refresh");
         assert!(!third.from_cache);
     }
 
@@ -1074,9 +1093,10 @@ mod tests {
             }),
         };
 
-        let report =
-            run_async(fetch_papermc_version_details_with_transport(&transport, "26.3"))
-                .expect("should build report");
+        let report = run_async(fetch_papermc_version_details_with_transport(
+            &transport, "26.3",
+        ))
+        .expect("should build report");
         assert_eq!(report.version_id, "26.3");
         assert_eq!(report.support_status, PaperSupportStatus::Supported);
         assert_eq!(report.minimum_java_version, Some(25));

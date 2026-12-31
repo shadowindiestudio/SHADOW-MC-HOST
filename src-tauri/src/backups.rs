@@ -417,7 +417,11 @@ impl Drop for BackupOpGuard {
 }
 
 impl BackupOperationManager {
-    pub fn try_acquire(&self, instance_id: &str, kind: ActiveBackupOpKind) -> AppResult<BackupOpGuard> {
+    pub fn try_acquire(
+        &self,
+        instance_id: &str,
+        kind: ActiveBackupOpKind,
+    ) -> AppResult<BackupOpGuard> {
         self.acquire_lease(instance_id, OperationLeaseKind::Backup(kind))
     }
 
@@ -432,7 +436,11 @@ impl BackupOperationManager {
         self.acquire_lease(instance_id, OperationLeaseKind::InstanceMutation(label))
     }
 
-    fn acquire_lease(&self, instance_id: &str, lease: OperationLeaseKind) -> AppResult<BackupOpGuard> {
+    fn acquire_lease(
+        &self,
+        instance_id: &str,
+        lease: OperationLeaseKind,
+    ) -> AppResult<BackupOpGuard> {
         let mut map = self
             .inner
             .lock()
@@ -538,7 +546,11 @@ fn validate_tx_id(raw: &str) -> AppResult<String> {
 }
 
 fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or(segment).to_ascii_uppercase();
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .to_ascii_uppercase();
     matches!(
         stem.as_str(),
         "CON"
@@ -664,9 +676,9 @@ fn map_io_error(context: &str, err: io::Error) -> AppError {
         ))
     } else {
         match err.kind() {
-            io::ErrorKind::PermissionDenied => AppError::PermissionDenied(format!(
-                "Permission denied while {context}: {err}"
-            )),
+            io::ErrorKind::PermissionDenied => {
+                AppError::PermissionDenied(format!("Permission denied while {context}: {err}"))
+            }
             io::ErrorKind::NotFound => AppError::NotFound(format!(
                 "Required file or folder was not found while {context}: {err}"
             )),
@@ -717,8 +729,8 @@ fn stream_sha256_and_size(path: &Path) -> AppResult<(String, u64)> {
 }
 
 fn copy_file_streaming_verified(src: &Path, dst: &Path) -> AppResult<(String, u64)> {
-    let meta_before = fs::symlink_metadata(src)
-        .map_err(|e| map_io_error("inspecting source file", e))?;
+    let meta_before =
+        fs::symlink_metadata(src).map_err(|e| map_io_error("inspecting source file", e))?;
     if is_symlink_or_reparse_point(&meta_before) || !meta_before.is_file() {
         return Err(AppError::InvalidInput(format!(
             "Refused non-regular source file or symbolic link: '{}'.",
@@ -798,9 +810,9 @@ fn ensure_safe_dir(dir: &Path) -> AppResult<()> {
 /// Writes JSON via a unique sibling temp file + `sync_all()` + rename.
 /// Note: Does NOT call `replace_regular_file_safely` (S08-005 remains explicitly isolated).
 fn write_json_durably_no_s08(dest: &Path, json_bytes: &[u8]) -> AppResult<()> {
-    let parent = dest
-        .parent()
-        .ok_or_else(|| AppError::Internal("Target JSON path has no parent directory.".to_string()))?;
+    let parent = dest.parent().ok_or_else(|| {
+        AppError::Internal("Target JSON path has no parent directory.".to_string())
+    })?;
     ensure_safe_dir(parent)?;
     let seq = BACKUP_SEQ_COUNTER.fetch_add(1, Ordering::SeqCst);
     let tmp = parent.join(format!(
@@ -885,7 +897,12 @@ fn write_json_durably_no_s08(dest: &Path, json_bytes: &[u8]) -> AppResult<()> {
 fn generate_unique_id(prefix: &str, parent_dir: &Path) -> AppResult<String> {
     for _ in 0..32 {
         let seq = BACKUP_SEQ_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let id = format!("{prefix}_{}_{}_{}", current_epoch_ms(), std::process::id(), seq);
+        let id = format!(
+            "{prefix}_{}_{}_{}",
+            current_epoch_ms(),
+            std::process::id(),
+            seq
+        );
         let candidate = parent_dir.join(&id);
         if fs::symlink_metadata(&candidate).is_err() {
             return Ok(id);
@@ -1005,7 +1022,11 @@ fn resolve_instance_backup_dirs(
 
 // --- Manifest Validation ---
 
-pub fn validate_manifest(manifest: &BackupManifest, expected_instance_id: &str, expected_backup_id: &str) -> AppResult<()> {
+pub fn validate_manifest(
+    manifest: &BackupManifest,
+    expected_instance_id: &str,
+    expected_backup_id: &str,
+) -> AppResult<()> {
     if manifest.schema_version != BACKUP_MANIFEST_SCHEMA_VERSION {
         return Err(AppError::InvalidInput(format!(
             "Unsupported backup manifest schema version ({}).",
@@ -1080,8 +1101,8 @@ fn read_manifest_and_digest_from_dir(backup_dir: &Path) -> AppResult<(BackupMani
             "Backup manifest.json exceeds maximum safe size.".to_string(),
         ));
     }
-    let mut file = File::open(&manifest_path)
-        .map_err(|e| map_io_error("opening backup manifest", e))?;
+    let mut file =
+        File::open(&manifest_path).map_err(|e| map_io_error("opening backup manifest", e))?;
     let meta_after = file
         .metadata()
         .map_err(|e| map_io_error("revalidating backup manifest metadata", e))?;
@@ -1193,9 +1214,12 @@ pub fn verify_backup_directory(
 
     let mut actual_files = Vec::new();
     let mut seen_lower = HashSet::new();
-    if let Err(err) =
-        collect_regular_files_recursive(&files_root, &files_root, &mut actual_files, &mut seen_lower)
-    {
+    if let Err(err) = collect_regular_files_recursive(
+        &files_root,
+        &files_root,
+        &mut actual_files,
+        &mut seen_lower,
+    ) {
         return empty(
             BackupVerificationStatus::VerificationFailed,
             format!("Backup contains unsafe or invalid entries: {err}"),
@@ -1364,7 +1388,8 @@ pub fn compute_next_scheduled_epoch_ms(
     }
     let day_ms = 24 * 60 * 60 * 1000u64;
     let interval = frequency_interval_ms(freq);
-    let offset_ms = (u64::from(preferred_hour.min(23)) * 60 + u64::from(preferred_minute.min(59))) * 60 * 1000;
+    let offset_ms =
+        (u64::from(preferred_hour.min(23)) * 60 + u64::from(preferred_minute.min(59))) * 60 * 1000;
     let start_of_day = (now_ms / day_ms) * day_ms;
     let mut candidate = start_of_day.saturating_add(offset_ms);
     while candidate <= now_ms {
@@ -1375,7 +1400,10 @@ pub fn compute_next_scheduled_epoch_ms(
 
 // --- Transaction Journal & Crash Recovery ---
 
-fn read_active_tx_journal(tx_dir: &Path, expected_instance_id: &str) -> AppResult<Option<RestoreTransactionJournal>> {
+fn read_active_tx_journal(
+    tx_dir: &Path,
+    expected_instance_id: &str,
+) -> AppResult<Option<RestoreTransactionJournal>> {
     let path = tx_dir.join(ACTIVE_TX_FILE_NAME);
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
@@ -1459,7 +1487,12 @@ fn clear_active_tx_journal(tx_dir: &Path) {
 /// Strictly verifies that a recovery path stored in active-transaction.json is inside
 /// `<tx_dir>/<tx_id>/` and matches one of the fixed recovery subdirectory names without
 /// traversing any symlinks or escaping the instance's transaction directory.
-fn validate_tx_child_path(tx_dir: &Path, tx_id: &str, raw_path: &str, expected_leaf: &str) -> AppResult<PathBuf> {
+fn validate_tx_child_path(
+    tx_dir: &Path,
+    tx_id: &str,
+    raw_path: &str,
+    expected_leaf: &str,
+) -> AppResult<PathBuf> {
     let expected_parent = tx_dir.join(tx_id);
     let expected_full = expected_parent.join(expected_leaf);
     let raw = PathBuf::from(raw_path);
@@ -1576,8 +1609,9 @@ pub fn recover_unfinished_restore_transactions(
                     active_transaction: None,
                     recovery_action_taken: None,
                     remaining_recovery_paths: orphans,
-                    summary: "Previous restore left preserved recovery folder(s) for manual inspection."
-                        .to_string(),
+                    summary:
+                        "Previous restore left preserved recovery folder(s) for manual inspection."
+                            .to_string(),
                 };
             }
             return RecoveryStatusReport {
@@ -1604,7 +1638,8 @@ pub fn recover_unfinished_restore_transactions(
     };
 
     // S141-002: Strictly validate all paths recorded in the journal stay inside tx_dir/<tx_id>/.
-    let staging = match validate_tx_child_path(tx_dir, &tx.tx_id, &tx.staging_dir, "staged-server") {
+    let staging = match validate_tx_child_path(tx_dir, &tx.tx_id, &tx.staging_dir, "staged-server")
+    {
         Ok(p) => p,
         Err(err) => {
             return RecoveryStatusReport {
@@ -1614,7 +1649,9 @@ pub fn recover_unfinished_restore_transactions(
                 active_transaction: Some(tx),
                 recovery_action_taken: None,
                 remaining_recovery_paths: vec![tx_dir.to_string_lossy().to_string()],
-                summary: format!("Refused automatic recovery due to unsafe journal staging path: {err}"),
+                summary: format!(
+                    "Refused automatic recovery due to unsafe journal staging path: {err}"
+                ),
             };
         }
     };
@@ -1629,7 +1666,9 @@ pub fn recover_unfinished_restore_transactions(
                     active_transaction: Some(tx),
                     recovery_action_taken: None,
                     remaining_recovery_paths: vec![tx_dir.to_string_lossy().to_string()],
-                    summary: format!("Refused automatic recovery due to unsafe journal original path: {err}"),
+                    summary: format!(
+                        "Refused automatic recovery due to unsafe journal original path: {err}"
+                    ),
                 };
             }
         },
@@ -1710,7 +1749,9 @@ pub fn recover_unfinished_restore_transactions(
                 has_active_transaction: false,
                 needs_manual_recovery: false,
                 active_transaction: None,
-                recovery_action_taken: Some("Cleared finalized restore transaction journal.".to_string()),
+                recovery_action_taken: Some(
+                    "Cleared finalized restore transaction journal.".to_string(),
+                ),
                 remaining_recovery_paths: left,
                 summary: "No pending recovery required.".to_string(),
             }
@@ -1818,8 +1859,9 @@ pub fn recover_unfinished_restore_transactions(
                 active_transaction: Some(tx),
                 recovery_action_taken: None,
                 remaining_recovery_paths: remaining,
-                summary: "A previous restore requires manual recovery before another restore can run."
-                    .to_string(),
+                summary:
+                    "A previous restore requires manual recovery before another restore can run."
+                        .to_string(),
             }
         }
     }
@@ -1852,7 +1894,8 @@ fn summarize_backup_dir(
                 // Listing never falsely marks a backup Verified merely because manifest.json exists.
                 (
                     BackupVerificationStatus::Unknown,
-                    "Manifest present. Run Verify Integrity to confirm every file hash.".to_string(),
+                    "Manifest present. Run Verify Integrity to confirm every file hash."
+                        .to_string(),
                 )
             };
             BackupSummary {
@@ -1916,7 +1959,12 @@ fn list_backups_internal(
             if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
                 continue;
             }
-            backups.push(summarize_backup_dir(&path, instance_id, instance_name, &name));
+            backups.push(summarize_backup_dir(
+                &path,
+                instance_id,
+                instance_name,
+                &name,
+            ));
         }
     }
 
@@ -1953,8 +2001,15 @@ pub fn get_backup_overview_in_dir(
     pm: &ServerProcessManager,
     op_mgr: &BackupOperationManager,
 ) -> AppResult<BackupOverviewSnapshot> {
-    let (valid_id, instance_name, server_dir, backups_parent, full_backups_dir, staging_dir, tx_dir) =
-        resolve_instance_backup_dirs(base_data_dir, instance_id)?;
+    let (
+        valid_id,
+        instance_name,
+        server_dir,
+        backups_parent,
+        full_backups_dir,
+        staging_dir,
+        tx_dir,
+    ) = resolve_instance_backup_dirs(base_data_dir, instance_id)?;
 
     let lifecycle_state = pm
         .get_active_snapshot_details(&valid_id)
@@ -1991,8 +2046,15 @@ pub fn get_backup_details_in_dir(
     instance_id: &str,
     backup_id: &str,
 ) -> AppResult<BackupDetails> {
-    let (valid_id, instance_name, _server_dir, _backups_parent, full_backups_dir, _staging_dir, _tx_dir) =
-        resolve_instance_backup_dirs(base_data_dir, instance_id)?;
+    let (
+        valid_id,
+        instance_name,
+        _server_dir,
+        _backups_parent,
+        full_backups_dir,
+        _staging_dir,
+        _tx_dir,
+    ) = resolve_instance_backup_dirs(base_data_dir, instance_id)?;
     let valid_backup_id = validate_backup_id(backup_id)?;
     let backup_dir = full_backups_dir.join(&valid_backup_id);
 
@@ -2002,7 +2064,8 @@ pub fn get_backup_details_in_dir(
         Err(_) => (None, None),
     };
     let verification = verify_backup_directory(&backup_dir, &valid_id, &valid_backup_id);
-    let mut summary = summarize_backup_dir(&backup_dir, &valid_id, &instance_name, &valid_backup_id);
+    let mut summary =
+        summarize_backup_dir(&backup_dir, &valid_id, &instance_name, &valid_backup_id);
     summary.verification_status = verification.status;
     summary.last_verified_epoch_ms = Some(verification.verified_at_epoch_ms);
     summary.status_message = verification.summary.clone();
@@ -2011,7 +2074,10 @@ pub fn get_backup_details_in_dir(
         Some(m) => {
             const PREVIEW_LIMIT: usize = 250;
             let truncated = m.files.len() > PREVIEW_LIMIT;
-            (m.files.iter().take(PREVIEW_LIMIT).cloned().collect(), truncated)
+            (
+                m.files.iter().take(PREVIEW_LIMIT).cloned().collect(),
+                truncated,
+            )
         }
         None => (Vec::new(), false),
     };
@@ -2037,7 +2103,11 @@ pub fn verify_backup_in_dir(
     let valid_backup_id = validate_backup_id(backup_id)?;
     let _guard = op_mgr.try_acquire(&valid_id, ActiveBackupOpKind::Verifying)?;
     let backup_dir = full_backups_dir.join(&valid_backup_id);
-    Ok(verify_backup_directory(&backup_dir, &valid_id, &valid_backup_id))
+    Ok(verify_backup_directory(
+        &backup_dir,
+        &valid_id,
+        &valid_backup_id,
+    ))
 }
 
 // --- Retention & Deletion ---
@@ -2094,7 +2164,8 @@ pub fn apply_retention_with_tx_dir(
         None => None,
     };
 
-    let (backups, _) = list_backups_internal(full_backups_dir, staging_dir, instance_id, instance_name);
+    let (backups, _) =
+        list_backups_internal(full_backups_dir, staging_dir, instance_id, instance_name);
     let mut kept_valid = 0usize;
     let mut deleted = Vec::new();
     let mut skipped_protected = 0usize;
@@ -2130,7 +2201,10 @@ pub fn apply_retention_with_tx_dir(
         if validate_directory_chain_no_symlinks(&target).is_err()
             || verify_subtree_has_no_symlinks(&target).is_err()
         {
-            errors.push(format!("Refused to prune unsafe path or nested link for '{}'.", b.backup_id));
+            errors.push(format!(
+                "Refused to prune unsafe path or nested link for '{}'.",
+                b.backup_id
+            ));
             continue;
         }
         match fs::remove_dir_all(&target) {
@@ -2239,8 +2313,15 @@ fn create_backup_core_with_token(
     op_token: Option<u64>,
     pm: &ServerProcessManager,
 ) -> AppResult<(BackupSummary, BackupVerificationResult, RetentionResult)> {
-    let (valid_id, instance_name, server_dir, backups_parent, full_backups_dir, staging_dir, tx_dir) =
-        resolve_instance_backup_dirs(base_data_dir, instance_id)?;
+    let (
+        valid_id,
+        instance_name,
+        server_dir,
+        backups_parent,
+        full_backups_dir,
+        staging_dir,
+        tx_dir,
+    ) = resolve_instance_backup_dirs(base_data_dir, instance_id)?;
 
     ensure_safe_dir(&full_backups_dir)?;
     ensure_safe_dir(&staging_dir)?;
@@ -2288,9 +2369,12 @@ fn create_backup_core_with_token(
 
     let mut source_files = Vec::new();
     let mut seen_lower = HashSet::new();
-    if let Err(err) =
-        collect_regular_files_recursive(&server_dir, &server_dir, &mut source_files, &mut seen_lower)
-    {
+    if let Err(err) = collect_regular_files_recursive(
+        &server_dir,
+        &server_dir,
+        &mut source_files,
+        &mut seen_lower,
+    ) {
         let _ = fs::remove_dir_all(&stage_root);
         return Err(err);
     }
@@ -2342,7 +2426,9 @@ fn create_backup_core_with_token(
 
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| AppError::Internal(format!("Failed serializing backup manifest: {e}")))?;
-    if let Err(err) = write_json_durably_no_s08(&stage_root.join(MANIFEST_FILE_NAME), &manifest_bytes) {
+    if let Err(err) =
+        write_json_durably_no_s08(&stage_root.join(MANIFEST_FILE_NAME), &manifest_bytes)
+    {
         let _ = fs::remove_dir_all(&stage_root);
         return Err(err);
     }
@@ -2378,7 +2464,9 @@ fn create_backup_core_with_token(
     let _ = save_preferences_to_dir(&backups_parent, &prefs);
 
     let retention = if verification.status == BackupVerificationStatus::Verified
-        && op_token.map(|tok| op_mgr.verify_ownership(&valid_id, tok)).unwrap_or(true)
+        && op_token
+            .map(|tok| op_mgr.verify_ownership(&valid_id, tok))
+            .unwrap_or(true)
     {
         apply_retention_with_tx_dir(
             &full_backups_dir,
@@ -2534,7 +2622,8 @@ pub fn update_backup_preferences_in_dir(
     }
     if input.schedule_preferred_hour > 23 || input.schedule_preferred_minute > 59 {
         return Err(AppError::InvalidInput(
-            "Preferred schedule time must be a valid 24-hour clock value (00:00–23:59).".to_string(),
+            "Preferred schedule time must be a valid 24-hour clock value (00:00–23:59)."
+                .to_string(),
         ));
     }
     let (valid_id, _name, _server_dir, backups_parent, _full, _stage, _tx) =
@@ -2571,7 +2660,9 @@ pub fn run_scheduled_backup_in_dir(
         return Ok(ScheduledBackupOutcome {
             executed: false,
             skipped: true,
-            skip_or_failure_reason: Some("Scheduled backups are disabled for this instance.".to_string()),
+            skip_or_failure_reason: Some(
+                "Scheduled backups are disabled for this instance.".to_string(),
+            ),
             backup: None,
             preferences: prefs,
         });
@@ -2583,9 +2674,7 @@ pub fn run_scheduled_backup_in_dir(
             return Ok(ScheduledBackupOutcome {
                 executed: false,
                 skipped: true,
-                skip_or_failure_reason: Some(
-                    "Scheduled backup is not due yet.".to_string(),
-                ),
+                skip_or_failure_reason: Some("Scheduled backup is not due yet.".to_string()),
                 backup: None,
                 preferences: prefs,
             });
@@ -2597,8 +2686,7 @@ pub fn run_scheduled_backup_in_dir(
                 executed: false,
                 skipped: true,
                 skip_or_failure_reason: Some(
-                    "A scheduled backup was already attempted within the last minute."
-                        .to_string(),
+                    "A scheduled backup was already attempted within the last minute.".to_string(),
                 ),
                 backup: None,
                 preferences: prefs,
@@ -2765,7 +2853,8 @@ pub fn restore_backup_in_dir(
         .unwrap_or(InstanceLifecycleState::Stopped);
     if is_server_active_state(active_state) {
         return Err(AppError::InvalidInput(
-            "Cannot restore a backup while the server is running. Stop the server first.".to_string(),
+            "Cannot restore a backup while the server is running. Stop the server first."
+                .to_string(),
         ));
     }
 
@@ -3053,7 +3142,11 @@ pub fn get_recovery_status_in_dir(
 ) -> AppResult<RecoveryStatusReport> {
     let (valid_id, _name, server_dir, _backups_parent, _full, _stage, tx_dir) =
         resolve_instance_backup_dirs(base_data_dir, instance_id)?;
-    Ok(recover_unfinished_restore_transactions(&server_dir, &tx_dir, &valid_id))
+    Ok(recover_unfinished_restore_transactions(
+        &server_dir,
+        &tx_dir,
+        &valid_id,
+    ))
 }
 
 // --- Unit Tests ---
@@ -3096,7 +3189,11 @@ mod tests {
         fs::create_dir_all(server_dir.join("world/region")).expect("world");
         fs::write(server_dir.join("world/level.dat"), b"LEVEL_DATA_V1").expect("level.dat");
         fs::write(server_dir.join("world/region/r.0.0.mca"), b"CHUNK_BYTES_V1").expect("mca");
-        fs::write(server_dir.join("server.properties"), b"motd=Hello\nserver-port=25565\n").expect("props");
+        fs::write(
+            server_dir.join("server.properties"),
+            b"motd=Hello\nserver-port=25565\n",
+        )
+        .expect("props");
         fs::write(server_dir.join("whitelist.json"), b"[]").expect("wl");
         fs::write(server_dir.join("ops.json"), b"[]").expect("ops");
         res.instance.instance_id
@@ -3178,11 +3275,19 @@ mod tests {
         assert!(!server_dir.join("extra_after_backup.txt").exists());
 
         // Tamper backup file -> verification must fail and block restore!
-        let bkp_file = full_dir.join(&summary.backup_id).join("files/world/level.dat");
+        let bkp_file = full_dir
+            .join(&summary.backup_id)
+            .join("files/world/level.dat");
         fs::write(&bkp_file, b"MODIFIED").expect("modify");
-        let bad_verify = verify_backup_directory(&full_dir.join(&summary.backup_id), &id, &summary.backup_id);
-        assert_eq!(bad_verify.status, BackupVerificationStatus::VerificationFailed);
-        assert!(bad_verify.mismatched_files.contains(&"world/level.dat".to_string()));
+        let bad_verify =
+            verify_backup_directory(&full_dir.join(&summary.backup_id), &id, &summary.backup_id);
+        assert_eq!(
+            bad_verify.status,
+            BackupVerificationStatus::VerificationFailed
+        );
+        assert!(bad_verify
+            .mismatched_files
+            .contains(&"world/level.dat".to_string()));
 
         // Restore must reject tampered backup!
         assert!(restore_backup_in_dir(
@@ -3200,15 +3305,21 @@ mod tests {
 
         // Unexpected file inside backup -> verification fails!
         fs::write(&bkp_file, b"LEVEL_DATA_V1").expect("fix");
-        fs::write(full_dir.join(&summary.backup_id).join("files/sneaky.txt"), b"X").expect("sneaky");
-        let unexp = verify_backup_directory(&full_dir.join(&summary.backup_id), &id, &summary.backup_id);
+        fs::write(
+            full_dir.join(&summary.backup_id).join("files/sneaky.txt"),
+            b"X",
+        )
+        .expect("sneaky");
+        let unexp =
+            verify_backup_directory(&full_dir.join(&summary.backup_id), &id, &summary.backup_id);
         assert_eq!(unexp.status, BackupVerificationStatus::VerificationFailed);
         assert!(unexp.unexpected_files.contains(&"sneaky.txt".to_string()));
 
         // Missing file inside backup -> verification fails!
         fs::remove_file(full_dir.join(&summary.backup_id).join("files/sneaky.txt")).expect("rm");
         fs::remove_file(&bkp_file).expect("rm level");
-        let miss = verify_backup_directory(&full_dir.join(&summary.backup_id), &id, &summary.backup_id);
+        let miss =
+            verify_backup_directory(&full_dir.join(&summary.backup_id), &id, &summary.backup_id);
         assert_eq!(miss.status, BackupVerificationStatus::VerificationFailed);
         assert!(miss.missing_files.contains(&"world/level.dat".to_string()));
 
@@ -3218,11 +3329,19 @@ mod tests {
     #[test]
     fn concurrency_guard_blocks_duplicate_op_same_instance_but_allows_other_instance() {
         let mgr = BackupOperationManager::default();
-        let _g1 = mgr.try_acquire("inst_a", ActiveBackupOpKind::Creating).expect("acquire a");
-        assert!(mgr.try_acquire("inst_a", ActiveBackupOpKind::Deleting).is_err());
-        let _g2 = mgr.try_acquire("inst_b", ActiveBackupOpKind::Restoring).expect("acquire b");
+        let _g1 = mgr
+            .try_acquire("inst_a", ActiveBackupOpKind::Creating)
+            .expect("acquire a");
+        assert!(mgr
+            .try_acquire("inst_a", ActiveBackupOpKind::Deleting)
+            .is_err());
+        let _g2 = mgr
+            .try_acquire("inst_b", ActiveBackupOpKind::Restoring)
+            .expect("acquire b");
         drop(_g1);
-        assert!(mgr.try_acquire("inst_a", ActiveBackupOpKind::Verifying).is_ok());
+        assert!(mgr
+            .try_acquire("inst_a", ActiveBackupOpKind::Verifying)
+            .is_ok());
     }
 
     #[test]
@@ -3253,7 +3372,10 @@ mod tests {
         let other_guard = mgr
             .try_acquire("inst_b", ActiveBackupOpKind::Restoring)
             .expect("other instance allowed");
-        assert_eq!(mgr.active_kind("inst_b"), Some(ActiveBackupOpKind::Restoring));
+        assert_eq!(
+            mgr.active_kind("inst_b"),
+            Some(ActiveBackupOpKind::Restoring)
+        );
         assert!(matches!(
             mgr.try_acquire_instance_mutation("inst_b", "starting the server"),
             Err(AppError::Conflict(_))
@@ -3264,7 +3386,10 @@ mod tests {
         let bkp_guard = mgr
             .try_acquire("inst_a", ActiveBackupOpKind::Creating)
             .expect("backup allowed after drop");
-        assert_eq!(mgr.active_kind("inst_a"), Some(ActiveBackupOpKind::Creating));
+        assert_eq!(
+            mgr.active_kind("inst_a"),
+            Some(ActiveBackupOpKind::Creating)
+        );
         drop(bkp_guard);
         drop(other_guard);
 
@@ -3282,7 +3407,8 @@ mod tests {
         let b_t2 = barrier.clone();
         let t2 = thread::spawn(move || {
             b_t2.wait();
-            let res = mgr_t2.try_acquire_instance_mutation("inst_race", "editing server.properties");
+            let res =
+                mgr_t2.try_acquire_instance_mutation("inst_race", "editing server.properties");
             (res.is_ok(), res)
         });
         let (ok1, _g1) = t1.join().expect("t1");
@@ -3293,7 +3419,9 @@ mod tests {
         );
         drop(_g1);
         drop(_g2);
-        assert!(mgr.try_acquire("inst_race", ActiveBackupOpKind::Verifying).is_ok());
+        assert!(mgr
+            .try_acquire("inst_race", ActiveBackupOpKind::Verifying)
+            .is_ok());
     }
 
     #[test]
@@ -3344,7 +3472,10 @@ mod tests {
                 phase: RestoreTransactionPhase::Committing,
                 started_at_epoch_ms: 2,
                 updated_at_epoch_ms: 2,
-                staging_dir: tx_dir.join("tx_200/staged-server").to_string_lossy().to_string(),
+                staging_dir: tx_dir
+                    .join("tx_200/staged-server")
+                    .to_string_lossy()
+                    .to_string(),
                 preserved_original_dir: Some(orig.to_string_lossy().to_string()),
                 failed_commit_dir: None,
                 last_error: None,
@@ -3372,17 +3503,30 @@ mod tests {
             resolve_instance_backup_dirs(&root, &id).expect("dirs");
 
         let (b1, _, _) = create_backup_core_in_dir(
-            &root, &id, Some("One"), BackupKind::Manual,
-            BackupConsistencyMode::StoppedServerSnapshot, &op_mgr, &pm,
-        ).expect("b1");
+            &root,
+            &id,
+            Some("One"),
+            BackupKind::Manual,
+            BackupConsistencyMode::StoppedServerSnapshot,
+            &op_mgr,
+            &pm,
+        )
+        .expect("b1");
         std::thread::sleep(Duration::from_millis(5));
         let (b2, _, _) = create_backup_core_in_dir(
-            &root, &id, Some("Two"), BackupKind::Manual,
-            BackupConsistencyMode::StoppedServerSnapshot, &op_mgr, &pm,
-        ).expect("b2");
+            &root,
+            &id,
+            Some("Two"),
+            BackupKind::Manual,
+            BackupConsistencyMode::StoppedServerSnapshot,
+            &op_mgr,
+            &pm,
+        )
+        .expect("b2");
 
         // Cross-instance verification must fail!
-        let cross = verify_backup_directory(&full_dir.join(&b1.backup_id), "inst_wrong", &b1.backup_id);
+        let cross =
+            verify_backup_directory(&full_dir.join(&b1.backup_id), "inst_wrong", &b1.backup_id);
         assert_eq!(cross.status, BackupVerificationStatus::VerificationFailed);
 
         // Apply retention keep=1 -> deletes b1, keeps newest b2.
@@ -3390,7 +3534,14 @@ mod tests {
         prefs.retention_keep_count = 1;
         prefs.prune_unverified_backups = false;
         save_preferences_to_dir(&backups_parent, &prefs).expect("save prefs");
-        let ret = apply_retention_in_dir(&full_dir, &staging_dir, &id, "Backup Test Server", &prefs, None);
+        let ret = apply_retention_in_dir(
+            &full_dir,
+            &staging_dir,
+            &id,
+            "Backup Test Server",
+            &prefs,
+            None,
+        );
         assert_eq!(ret.deleted_backup_ids, vec![b1.backup_id]);
         assert!(full_dir.join(&b2.backup_id).exists());
 
@@ -3516,7 +3667,8 @@ mod tests {
     }
 
     #[test]
-    fn s141_recovery_preserves_ambiguous_server_plus_original_and_detects_missing_server_pre_commit() {
+    fn s141_recovery_preserves_ambiguous_server_plus_original_and_detects_missing_server_pre_commit(
+    ) {
         let root = make_temp_root("s141_ambig");
         let id = make_instance(&root);
         let (_, _, server_dir, _, _, _, tx_dir) =
@@ -3589,14 +3741,26 @@ mod tests {
         ensure_safe_dir(&tx_dir).expect("tx dir");
 
         let (b1, _, _) = create_backup_core_in_dir(
-            &root, &id, Some("Older"), BackupKind::Manual,
-            BackupConsistencyMode::StoppedServerSnapshot, &op_mgr, &pm,
-        ).expect("b1");
+            &root,
+            &id,
+            Some("Older"),
+            BackupKind::Manual,
+            BackupConsistencyMode::StoppedServerSnapshot,
+            &op_mgr,
+            &pm,
+        )
+        .expect("b1");
         std::thread::sleep(Duration::from_millis(5));
         let (b2, _, _) = create_backup_core_in_dir(
-            &root, &id, Some("Newer"), BackupKind::Manual,
-            BackupConsistencyMode::StoppedServerSnapshot, &op_mgr, &pm,
-        ).expect("b2");
+            &root,
+            &id,
+            Some("Newer"),
+            BackupKind::Manual,
+            BackupConsistencyMode::StoppedServerSnapshot,
+            &op_mgr,
+            &pm,
+        )
+        .expect("b2");
 
         let tx_root = tx_dir.join("tx_700");
         save_active_tx_journal(
@@ -3685,7 +3849,8 @@ mod tests {
         .expect("create backup");
         let (_, _, server_dir, _, full_dir, _, _) =
             resolve_instance_backup_dirs(&root, &id).expect("dirs");
-        let manifest = read_manifest_from_dir(&full_dir.join(&summary.backup_id)).expect("manifest");
+        let manifest =
+            read_manifest_from_dir(&full_dir.join(&summary.backup_id)).expect("manifest");
         assert!(verify_tree_matches_manifest(&server_dir, &manifest).is_ok());
         fs::write(server_dir.join("unexpected.tmp"), b"EXTRA").expect("extra");
         assert!(verify_tree_matches_manifest(&server_dir, &manifest).is_err());
@@ -3697,12 +3862,27 @@ mod tests {
     fn s16_append_error_note_preserves_structured_variants() {
         let note = " Server remains stopped.";
         let cases = [
-            (AppError::PermissionDenied("denied".into()), "PERMISSION_DENIED"),
-            (AppError::IntegrityError("mismatch".into()), "INTEGRITY_ERROR"),
-            (AppError::RecoveryRequired("journal".into()), "RECOVERY_REQUIRED"),
+            (
+                AppError::PermissionDenied("denied".into()),
+                "PERMISSION_DENIED",
+            ),
+            (
+                AppError::IntegrityError("mismatch".into()),
+                "INTEGRITY_ERROR",
+            ),
+            (
+                AppError::RecoveryRequired("journal".into()),
+                "RECOVERY_REQUIRED",
+            ),
             (AppError::Conflict("busy".into()), "STATE_CONFLICT"),
-            (AppError::FileAccess("disk full".into()), "FILE_ACCESS_ERROR"),
-            (AppError::OutcomeUnknown("uncertain".into()), "OUTCOME_UNKNOWN"),
+            (
+                AppError::FileAccess("disk full".into()),
+                "FILE_ACCESS_ERROR",
+            ),
+            (
+                AppError::OutcomeUnknown("uncertain".into()),
+                "OUTCOME_UNKNOWN",
+            ),
             (AppError::Internal("oops".into()), "INTERNAL_ERROR"),
         ];
         for (err, expected_code) in cases {
@@ -3749,14 +3929,18 @@ mod tests {
         // Case A: Malformed JSON journal
         fs::write(&tx_file, "{ corrupted journal !!!").expect("write corrupt tx journal");
         assert_eq!(
-            read_active_tx_journal(&tx_dir, &instance_id).unwrap_err().code(),
+            read_active_tx_journal(&tx_dir, &instance_id)
+                .unwrap_err()
+                .code(),
             "RECOVERY_REQUIRED"
         );
 
         // Case B: Non-UTF-8 corrupt bytes (P181-001)
         fs::write(&tx_file, [0xffu8, 0xfe, 0x80, 0x00]).expect("write invalid utf8 journal");
         assert_eq!(
-            read_active_tx_journal(&tx_dir, &instance_id).unwrap_err().code(),
+            read_active_tx_journal(&tx_dir, &instance_id)
+                .unwrap_err()
+                .code(),
             "RECOVERY_REQUIRED"
         );
 
@@ -3767,7 +3951,9 @@ mod tests {
         );
         fs::write(&tx_file, bad_tx).expect("write bad tx_id journal");
         assert_eq!(
-            read_active_tx_journal(&tx_dir, &instance_id).unwrap_err().code(),
+            read_active_tx_journal(&tx_dir, &instance_id)
+                .unwrap_err()
+                .code(),
             "RECOVERY_REQUIRED"
         );
 
@@ -3775,7 +3961,9 @@ mod tests {
         fs::write(&tx_file, vec![b'x'; (MAX_TX_FILE_BYTES as usize) + 16])
             .expect("write oversized journal");
         assert_eq!(
-            read_active_tx_journal(&tx_dir, &instance_id).unwrap_err().code(),
+            read_active_tx_journal(&tx_dir, &instance_id)
+                .unwrap_err()
+                .code(),
             "RECOVERY_REQUIRED"
         );
 

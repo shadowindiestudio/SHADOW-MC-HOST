@@ -320,9 +320,9 @@ fn read_manifest_bytes_safely(manifest_path: &Path) -> AppResult<Vec<u8>> {
     })?;
 
     // Re-validate opened handle metadata to reduce TOCTOU symlink swaps.
-    let open_meta = file
-        .metadata()
-        .map_err(|_| AppError::FileAccess("Could not verify opened module.json metadata.".to_string()))?;
+    let open_meta = file.metadata().map_err(|_| {
+        AppError::FileAccess("Could not verify opened module.json metadata.".to_string())
+    })?;
     if is_symlink_or_reparse_point(&open_meta) || !open_meta.is_file() {
         return Err(AppError::InvalidInput(
             "module.json changed into an unsafe target while opening.".to_string(),
@@ -550,7 +550,8 @@ pub fn discover_extensions_in_dir(base_data_dir: &Path) -> ExtensionDiscoveryRep
                 status: ExtensionDiscoveryStatus::UnsafePath,
                 manifest: None,
                 executable: false,
-                message: "Skipped symbolic link or reparse point inside modules directory.".to_string(),
+                message: "Skipped symbolic link or reparse point inside modules directory."
+                    .to_string(),
             });
             continue;
         }
@@ -651,7 +652,8 @@ pub fn discover_extensions_in_dir(base_data_dir: &Path) -> ExtensionDiscoveryRep
                         status: ExtensionDiscoveryStatus::DuplicateId,
                         manifest: Some(manifest),
                         executable: false,
-                        message: "Duplicate module ID detected; conflicting entries remain inert.".to_string(),
+                        message: "Duplicate module ID detected; conflicting entries remain inert."
+                            .to_string(),
                     });
                 } else {
                     valid_count += 1;
@@ -759,7 +761,8 @@ mod tests {
             "enabled": false,
             "description": "Future schema"
         }"#;
-        let err = parse_extension_manifest_bytes(wrong_schema.as_bytes()).expect_err("wrong schema");
+        let err =
+            parse_extension_manifest_bytes(wrong_schema.as_bytes()).expect_err("wrong schema");
         assert_eq!(err.0, ExtensionDiscoveryStatus::UnsupportedSchema);
 
         assert!(validate_module_id("../escape").is_err());
@@ -821,7 +824,10 @@ mod tests {
         let report = discover_extensions_in_dir(&base);
         assert_eq!(report.valid_count, 0);
         assert_eq!(report.invalid_count, 1);
-        assert_eq!(report.extensions[0].status, ExtensionDiscoveryStatus::UnsafePath);
+        assert_eq!(
+            report.extensions[0].status,
+            ExtensionDiscoveryStatus::UnsafePath
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -848,7 +854,10 @@ mod tests {
             "trailing ",
             "bad\u{202E}bidi",
         ] {
-            assert!(!validate_entry_dir_name(bad_dir), "expected rejection for {bad_dir}");
+            assert!(
+                !validate_entry_dir_name(bad_dir),
+                "expected rejection for {bad_dir}"
+            );
         }
         assert!(validate_entry_dir_name("valid-module_1"));
 
@@ -937,7 +946,10 @@ mod tests {
         let report = discover_extensions_in_dir(&base);
         assert_eq!(report.valid_count, 0);
         assert_eq!(report.invalid_count, 1);
-        assert_eq!(report.extensions[0].status, ExtensionDiscoveryStatus::UnsafePath);
+        assert_eq!(
+            report.extensions[0].status,
+            ExtensionDiscoveryStatus::UnsafePath
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

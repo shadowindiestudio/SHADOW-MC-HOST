@@ -371,9 +371,9 @@ pub fn validate_safe_jar_filename(name: &str) -> AppResult<String> {
         || trimmed.contains("..")
         || trimmed.contains('/')
         || trimmed.contains('\\')
-        || trimmed.chars().any(|c| {
-            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
-        })
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
         || trimmed.ends_with(' ')
         || trimmed.ends_with('.')
         || !trimmed.to_ascii_lowercase().ends_with(".jar")
@@ -383,7 +383,11 @@ pub fn validate_safe_jar_filename(name: &str) -> AppResult<String> {
         ));
     }
 
-    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_uppercase();
     if matches!(
         stem.as_str(),
         "CON"
@@ -574,8 +578,9 @@ pub fn write_server_state_file(
         }
     }
 
-    let serialized = serde_json::to_string_pretty(state)
-        .map_err(|err| AppError::Internal(format!("Failed serializing server-state.json: {err}")))?;
+    let serialized = serde_json::to_string_pretty(state).map_err(|err| {
+        AppError::Internal(format!("Failed serializing server-state.json: {err}"))
+    })?;
     let tmp_path = unique_temp_sibling(instance_dir, "server_state", "tmp");
 
     let write_res = (|| -> std::io::Result<()> {
@@ -700,7 +705,9 @@ fn compute_file_sha256(path: &Path) -> AppResult<String> {
 fn find_existing_jars_in_server_dir(server_dir: &Path) -> AppResult<Vec<PathBuf>> {
     let mut jars = Vec::new();
     let entries = fs::read_dir(server_dir).map_err(|err| {
-        AppError::Internal(format!("Could not inspect instance server directory: {err}"))
+        AppError::Internal(format!(
+            "Could not inspect instance server directory: {err}"
+        ))
     })?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -772,10 +779,9 @@ fn verify_installed_jar_integrity(
                 return (
                     Some(safe_name),
                     true,
-                    state
-                        .verification_note
-                        .clone()
-                        .or_else(|| Some("SHA-256 verified against PaperMC build metadata.".to_string())),
+                    state.verification_note.clone().or_else(|| {
+                        Some("SHA-256 verified against PaperMC build metadata.".to_string())
+                    }),
                 );
             }
             Ok(_) => {
@@ -796,7 +802,10 @@ fn verify_installed_jar_integrity(
             Some(safe_name),
             true,
             state.verification_note.clone().or_else(|| {
-                Some("JAR archive structure verified (PaperMC did not publish a SHA-256 digest).".to_string())
+                Some(
+                    "JAR archive structure verified (PaperMC did not publish a SHA-256 digest)."
+                        .to_string(),
+                )
             }),
         ),
         Err(err) => (Some(safe_name), false, Some(err.to_string())),
@@ -876,7 +885,9 @@ pub fn revalidate_java_with_inspector(
             selected_java_path: Some(java_path.clone()),
             detected_actual_major: None,
             summary: "Assigned Java runtime did not report a detectable major version.".to_string(),
-            guidance: Some("Choose a verified Adoptium Temurin runtime in Java Runtime.".to_string()),
+            guidance: Some(
+                "Choose a verified Adoptium Temurin runtime in Java Runtime.".to_string(),
+            ),
         };
     };
 
@@ -1111,7 +1122,8 @@ impl ServerDownloadManager {
         if let Some((op_id, flag)) = guard.active_by_instance.get(&valid_id).cloned() {
             flag.store(true, Ordering::Release);
             if let Some(job) = guard.jobs.get_mut(&op_id) {
-                job.message = "Cancelling PaperMC download and cleaning up temporary files...".to_string();
+                job.message =
+                    "Cancelling PaperMC download and cleaning up temporary files...".to_string();
                 job.updated_at_epoch_ms = current_epoch_ms();
                 return Ok(Some(job.clone()));
             }
@@ -1196,9 +1208,8 @@ impl ServerDownloadManager {
         })?;
         let download_url = validate_papermc_download_url(raw_url)?;
         let default_name = format!("paper-{}-{}.jar", record.minecraft_version, build.id);
-        let file_name = validate_safe_jar_filename(
-            build.file_name.as_deref().unwrap_or(&default_name),
-        )?;
+        let file_name =
+            validate_safe_jar_filename(build.file_name.as_deref().unwrap_or(&default_name))?;
         let expected_sha256 = match build.sha256.as_deref() {
             Some(sha) => Some(validate_sha256_hex(sha)?),
             None => None,
@@ -1290,11 +1301,15 @@ impl ServerDownloadManager {
                     Err(err_msg) => {
                         if err_msg == "CANCELLED_BY_USER" {
                             job.phase = ServerDownloadPhase::Cancelled;
-                            job.message = "PaperMC download cancelled; existing files preserved.".to_string();
+                            job.message =
+                                "PaperMC download cancelled; existing files preserved.".to_string();
                             job.error_detail = None;
                         } else {
                             job.phase = ServerDownloadPhase::Failed;
-                            job.message = if err_msg.to_ascii_lowercase().starts_with("recovery required:") {
+                            job.message = if err_msg
+                                .to_ascii_lowercase()
+                                .starts_with("recovery required:")
+                            {
                                 "Manual recovery required: PaperMC JAR replacement did not finish cleanly."
                                     .to_string()
                             } else {
@@ -1381,14 +1396,10 @@ async fn run_papermc_download_task(
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| {
-            cleanup_tmp(&tmp_part);
-            format!("Network error while downloading PaperMC JAR: {err}")
-        })?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        cleanup_tmp(&tmp_part);
+        format!("Network error while downloading PaperMC JAR: {err}")
+    })? {
         if cancel_flag.load(Ordering::Acquire) {
             drop(file);
             cleanup_tmp(&tmp_part);
@@ -1581,7 +1592,9 @@ async fn run_papermc_download_task(
         }
 
         let eula_status = inspect_eula_file(server_dir)?;
-        let props_exists = server_dir.join("server.properties").pipe_check_regular_file();
+        let props_exists = server_dir
+            .join("server.properties")
+            .pipe_check_regular_file();
         let next_lifecycle = if eula_status != EulaStatusKind::Accepted {
             InstanceLifecycleState::PapermcDownloaded
         } else if props_exists && state.server_initialized_at_epoch_ms.is_some() {
@@ -1603,12 +1616,9 @@ async fn run_papermc_download_task(
 
     // Release instance_io_lock before calling update_instance_lifecycle_in_dir,
     // which acquires the same non-reentrant mutex internally (fixes S072-001 deadlock).
-    if let Err(err) = update_instance_lifecycle_in_dir(
-        base_data_dir,
-        instance_id,
-        next_lifecycle,
-        Some(build_id),
-    ) {
+    if let Err(err) =
+        update_instance_lifecycle_in_dir(base_data_dir, instance_id, next_lifecycle, Some(build_id))
+    {
         return Err(err.to_string());
     }
 
@@ -1693,7 +1703,9 @@ pub fn accept_instance_eula_in_dir(
 
     let (_, jar_ok, _) = verify_installed_jar_integrity(&server_dir, &state);
     if jar_ok {
-        let props_ok = server_dir.join("server.properties").pipe_check_regular_file();
+        let props_ok = server_dir
+            .join("server.properties")
+            .pipe_check_regular_file();
         let next_state = if props_ok && state.server_initialized_at_epoch_ms.is_some() {
             InstanceLifecycleState::ReadyToStart
         } else {
@@ -1722,8 +1734,7 @@ pub fn initialize_server_instance_in_dir(
     }
     if download_manager.is_instance_downloading(&valid_id) {
         return Err(AppError::InvalidInput(
-            "Wait for the PaperMC download to finish before initializing the server."
-                .to_string(),
+            "Wait for the PaperMC download to finish before initializing the server.".to_string(),
         ));
     }
 
@@ -2088,8 +2099,10 @@ pub fn list_instance_log_files_in_dir(
             compressed,
             readable: !compressed,
             note: if compressed {
-                Some("Compressed .log.gz archive — extract externally to inspect full contents."
-                    .to_string())
+                Some(
+                    "Compressed .log.gz archive — extract externally to inspect full contents."
+                        .to_string(),
+                )
             } else {
                 None
             },
@@ -2172,9 +2185,8 @@ pub fn read_instance_log_file_in_dir(
             "Requested log entry '{valid_file}' is not a regular file."
         )));
     }
-    let canonical_target = fs::canonicalize(&target_path).map_err(|err| {
-        AppError::Internal(format!("Could not resolve log file path: {err}"))
-    })?;
+    let canonical_target = fs::canonicalize(&target_path)
+        .map_err(|err| AppError::Internal(format!("Could not resolve log file path: {err}")))?;
     if !canonical_target.starts_with(&canonical_logs_dir) {
         return Err(AppError::InvalidInput(
             "Requested log file escaped the managed instance logs directory.".to_string(),
@@ -2206,7 +2218,9 @@ pub fn read_instance_log_file_in_dir(
         AppError::Internal(format!("Could not open log file '{valid_file}': {err}"))
     })?;
     let opened_meta = file.metadata().map_err(|err| {
-        AppError::Internal(format!("Could not inspect opened log file '{valid_file}': {err}"))
+        AppError::Internal(format!(
+            "Could not inspect opened log file '{valid_file}': {err}"
+        ))
     })?;
     if is_symlink_or_reparse_point(&opened_meta) || !opened_meta.is_file() {
         return Err(AppError::InvalidInput(format!(
@@ -2237,9 +2251,12 @@ pub fn read_instance_log_file_in_dir(
     let starts_on_line_boundary = if requested_start == 0 {
         true
     } else {
-        file.seek(SeekFrom::Start(requested_start - 1)).map_err(|err| {
-            AppError::Internal(format!("Could not seek inside log file '{valid_file}': {err}"))
-        })?;
+        file.seek(SeekFrom::Start(requested_start - 1))
+            .map_err(|err| {
+                AppError::Internal(format!(
+                    "Could not seek inside log file '{valid_file}': {err}"
+                ))
+            })?;
         let mut prev_byte = [0u8; 1];
         match file.read_exact(&mut prev_byte) {
             Ok(()) => prev_byte[0] == b'\n',
@@ -2249,14 +2266,18 @@ pub fn read_instance_log_file_in_dir(
 
     if requested_start > 0 {
         file.seek(SeekFrom::Start(requested_start)).map_err(|err| {
-            AppError::Internal(format!("Could not seek inside log file '{valid_file}': {err}"))
+            AppError::Internal(format!(
+                "Could not seek inside log file '{valid_file}': {err}"
+            ))
         })?;
     }
 
     let mut raw_buf = Vec::new();
-    file.take(read_cap).read_to_end(&mut raw_buf).map_err(|err| {
-        AppError::Internal(format!("Could not read log file '{valid_file}': {err}"))
-    })?;
+    file.take(read_cap)
+        .read_to_end(&mut raw_buf)
+        .map_err(|err| {
+            AppError::Internal(format!("Could not read log file '{valid_file}': {err}"))
+        })?;
 
     let bytes_read = raw_buf.len() as u64;
     let truncated_file = file_size_bytes > read_cap;
@@ -2325,18 +2346,21 @@ pub fn read_instance_log_file_in_dir(
         &spans[..]
     };
 
-    let (start_byte_offset, end_byte_offset, partial_line_at_end) = if let (Some(first), Some(last)) =
-        (kept_spans.first(), kept_spans.last())
-    {
-        let start_off = slice_base_offset.saturating_add(first.rel_start as u64);
-        let end_off = slice_base_offset
-            .saturating_add(last.rel_end as u64)
-            .min(file_size_bytes);
-        let partial = !last.has_newline && end_off >= file_size_bytes;
-        (start_off, end_off, partial)
-    } else {
-        (slice_base_offset, slice_base_offset.min(file_size_bytes), false)
-    };
+    let (start_byte_offset, end_byte_offset, partial_line_at_end) =
+        if let (Some(first), Some(last)) = (kept_spans.first(), kept_spans.last()) {
+            let start_off = slice_base_offset.saturating_add(first.rel_start as u64);
+            let end_off = slice_base_offset
+                .saturating_add(last.rel_end as u64)
+                .min(file_size_bytes);
+            let partial = !last.has_newline && end_off >= file_size_bytes;
+            (start_off, end_off, partial)
+        } else {
+            (
+                slice_base_offset,
+                slice_base_offset.min(file_size_bytes),
+                false,
+            )
+        };
 
     let mut lines: Vec<String> = Vec::with_capacity(kept_spans.len());
     for span in kept_spans {
@@ -2409,7 +2433,15 @@ pub(crate) fn is_server_ready_log_line(raw_line: &str) -> bool {
         return false;
     }
     let header_upper = header.to_ascii_uppercase();
-    for forbidden in ["WARN", "ERROR", "FATAL", "DEBUG", "TRACE", "CHAT", "NOT SECURE"] {
+    for forbidden in [
+        "WARN",
+        "ERROR",
+        "FATAL",
+        "DEBUG",
+        "TRACE",
+        "CHAT",
+        "NOT SECURE",
+    ] {
         if header_upper.contains(forbidden) {
             return false;
         }
@@ -2423,7 +2455,9 @@ pub(crate) fn is_server_ready_log_line(raw_line: &str) -> bool {
     if duration_part.is_empty()
         || duration_part.starts_with('.')
         || duration_part.ends_with('.')
-        || !duration_part.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || !duration_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.')
         || duration_part.bytes().filter(|&b| b == b'.').count() > 1
     {
         return false;
@@ -3009,8 +3043,7 @@ impl ServerProcessManager {
         let valid_id = validate_instance_id(instance_id)?;
         if download_manager.is_instance_downloading(&valid_id) {
             return Err(AppError::InvalidInput(
-                "Cannot start server while a PaperMC JAR download is in progress."
-                    .to_string(),
+                "Cannot start server while a PaperMC JAR download is in progress.".to_string(),
             ));
         }
 
@@ -3033,7 +3066,8 @@ impl ServerProcessManager {
                 .map_err(AppError::InvalidInput)?;
             let state = read_server_state_file(&canonical_dir)?;
 
-            let (jar_name_opt, jar_ok, jar_err) = verify_installed_jar_integrity(&server_dir, &state);
+            let (jar_name_opt, jar_ok, jar_err) =
+                verify_installed_jar_integrity(&server_dir, &state);
             let Some(jar_name) = jar_name_opt.filter(|_| jar_ok) else {
                 return Err(AppError::InvalidInput(jar_err.unwrap_or_else(|| {
                     "Download and verify the PaperMC server JAR before starting the server."
@@ -3063,8 +3097,7 @@ impl ServerProcessManager {
             }
             if state.server_initialized_at_epoch_ms.is_none() {
                 return Err(AppError::InvalidInput(
-                    "Run Initialize Server to finalize configuration before starting."
-                        .to_string(),
+                    "Run Initialize Server to finalize configuration before starting.".to_string(),
                 ));
             }
 
@@ -3193,7 +3226,8 @@ impl ServerProcessManager {
                         state_file.last_error = Some(msg.clone());
                         state_file.unexpected_exit = false;
                         state_file.updated_at_epoch_ms = current_epoch_ms();
-                        if let Err(state_err) = write_server_state_file(&canonical_dir, &state_file) {
+                        if let Err(state_err) = write_server_state_file(&canonical_dir, &state_file)
+                        {
                             if matches!(state_err, AppError::RecoveryRequired(_)) {
                                 msg = format!("{msg} {state_err}");
                             }
@@ -3310,11 +3344,10 @@ impl ServerProcessManager {
                                 Some(run_id),
                             );
                             if became_running {
-                                let still_running_this_run = inner_stdout
-                                    .lock()
-                                    .ok()
-                                    .and_then(|g| g.processes.get(&id_stdout).map(|p| (p.run_id, p.status)))
-                                    == Some((run_id, InstanceLifecycleState::Running));
+                                let still_running_this_run =
+                                    inner_stdout.lock().ok().and_then(|g| {
+                                        g.processes.get(&id_stdout).map(|p| (p.run_id, p.status))
+                                    }) == Some((run_id, InstanceLifecycleState::Running));
                                 if still_running_this_run {
                                     let _ = update_instance_lifecycle_in_dir(
                                         &base_stdout,
@@ -3414,9 +3447,13 @@ impl ServerProcessManager {
                                     code,
                                     Some("Server was forcefully terminated by user.".to_string()),
                                     false,
-                                    format!("Server process terminated via Force Stop (code {code:?})."),
+                                    format!(
+                                        "Server process terminated via Force Stop (code {code:?})."
+                                    ),
                                 )
-                            } else if exit_status.success() && (was_stopping || was_intentional_shutdown) {
+                            } else if exit_status.success()
+                                && (was_stopping || was_intentional_shutdown)
+                            {
                                 (
                                     InstanceLifecycleState::Stopped,
                                     ServerReadinessState::NotRunning,
@@ -3432,7 +3469,9 @@ impl ServerProcessManager {
                                     code,
                                     None,
                                     false,
-                                    format!("Server stopped during application exit (code {code:?})."),
+                                    format!(
+                                        "Server stopped during application exit (code {code:?})."
+                                    ),
                                 )
                             } else if exit_status.success() && !was_ready {
                                 let err_text = "Server process exited with code 0 before confirming startup readiness. The server is not running. Your world and configuration files are safe. Check the console output above for startup warnings, EULA issues, or port conflicts before starting again.".to_string();
@@ -3747,7 +3786,9 @@ impl ServerProcessManager {
                 .lock()
                 .map_err(|_| AppError::Internal("Process manager lock poisoned.".to_string()))?;
             let entry = guard.processes.get_mut(&valid_id).ok_or_else(|| {
-                AppError::InvalidInput("Server instance has no active process to force stop.".to_string())
+                AppError::InvalidInput(
+                    "Server instance has no active process to force stop.".to_string(),
+                )
             })?;
             if !matches!(
                 entry.status,
@@ -3769,7 +3810,9 @@ impl ServerProcessManager {
             let mut child_guard = child_arc.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(child) = child_guard.as_mut() {
                 child.kill().map_err(|err| {
-                    AppError::Internal(format!("Failed forcefully terminating server process: {err}"))
+                    AppError::Internal(format!(
+                        "Failed forcefully terminating server process: {err}"
+                    ))
                 })?;
             }
         }
@@ -4160,7 +4203,8 @@ pub fn get_instance_lifecycle_snapshot_in_dir(
     } else if !server_initialized {
         InstanceLifecycleState::EulaAccepted
     } else if proc_state_opt == Some(InstanceLifecycleState::Failed)
-        || (state_file.last_error.is_some() && record.lifecycle_state == InstanceLifecycleState::Failed)
+        || (state_file.last_error.is_some()
+            && record.lifecycle_state == InstanceLifecycleState::Failed)
     {
         InstanceLifecycleState::Failed
     } else if proc_state_opt == Some(InstanceLifecycleState::Stopped)
@@ -4183,7 +4227,8 @@ pub fn get_instance_lifecycle_snapshot_in_dir(
     }
 
     let can_download = !process_running && !downloading;
-    let can_accept_eula = !process_running && !downloading && jar_verified && eula_status != EulaStatusKind::Accepted;
+    let can_accept_eula =
+        !process_running && !downloading && jar_verified && eula_status != EulaStatusKind::Accepted;
     let can_initialize = !process_running
         && !downloading
         && jar_verified
@@ -4286,7 +4331,8 @@ fn reconcile_instance_lifecycle_lightweight(
     inst: &mut ServerInstanceRecord,
     process_manager: &ServerProcessManager,
 ) {
-    if let Some((active_state, _, _, _, _)) = process_manager.get_active_override(&inst.instance_id) {
+    if let Some((active_state, _, _, _, _)) = process_manager.get_active_override(&inst.instance_id)
+    {
         if matches!(
             active_state,
             InstanceLifecycleState::Starting
@@ -4305,7 +4351,9 @@ fn reconcile_instance_lifecycle_lightweight(
     };
     let (_, jar_verified, _) = verify_installed_jar_integrity(&server_dir, &state_file);
     let eula_ok = inspect_eula_file(&server_dir).is_ok_and(|e| e == EulaStatusKind::Accepted);
-    let props_ok = server_dir.join("server.properties").pipe_check_regular_file();
+    let props_ok = server_dir
+        .join("server.properties")
+        .pipe_check_regular_file();
     let initialized = props_ok && state_file.server_initialized_at_epoch_ms.is_some();
 
     let reconciled = if !jar_verified {
@@ -4326,12 +4374,8 @@ fn reconcile_instance_lifecycle_lightweight(
 
     if inst.lifecycle_state != reconciled {
         inst.lifecycle_state = reconciled;
-        let _ = update_instance_lifecycle_in_dir(
-            base_data_dir,
-            &inst.instance_id,
-            reconciled,
-            None,
-        );
+        let _ =
+            update_instance_lifecycle_in_dir(base_data_dir, &inst.instance_id, reconciled, None);
     }
 }
 
@@ -4421,7 +4465,10 @@ mod tests {
         // 1. Fresh instance starts at InstanceCreated
         let snap0 =
             get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
-        assert_eq!(snap0.lifecycle_state, InstanceLifecycleState::InstanceCreated);
+        assert_eq!(
+            snap0.lifecycle_state,
+            InstanceLifecycleState::InstanceCreated
+        );
         assert!(!snap0.can_start);
 
         // 2. Installing valid JAR without EULA transitions to EulaRequired
@@ -4463,7 +4510,10 @@ mod tests {
         fs::remove_file(&jar_path).unwrap();
         let snap3 =
             get_instance_lifecycle_snapshot_in_dir(&base, id, Some(21), &pm, Some(&dm)).unwrap();
-        assert_eq!(snap3.lifecycle_state, InstanceLifecycleState::InstanceCreated);
+        assert_eq!(
+            snap3.lifecycle_state,
+            InstanceLifecycleState::InstanceCreated
+        );
         assert!(!snap3.installed_jar_verified);
         assert!(!snap3.can_start);
 
@@ -4491,8 +4541,8 @@ mod tests {
         .unwrap();
 
         // Incompatible Java 17 for Paper 1.21.11 (min 21)
-        let incompatible = revalidate_java_with_inspector(&created.instance, Some(21), |_| {
-            JavaInstallation {
+        let incompatible =
+            revalidate_java_with_inspector(&created.instance, Some(21), |_| JavaInstallation {
                 id: "java_17".to_string(),
                 executable_path: r"C:\Java\17\bin\java.exe".to_string(),
                 discovery_sources: vec!["Test".to_string()],
@@ -4505,14 +4555,13 @@ mod tests {
                 compatibility_status: PaperCompatibilityStatus::PendingTargetVersion,
                 compatibility_note: String::new(),
                 diagnostic_message: None,
-            }
-        });
+            });
         assert!(incompatible.valid);
         assert!(!incompatible.compatible);
 
         // Missing/broken Java executable
-        let missing = revalidate_java_with_inspector(&created.instance, Some(21), |_| {
-            JavaInstallation {
+        let missing =
+            revalidate_java_with_inspector(&created.instance, Some(21), |_| JavaInstallation {
                 id: "java_17".to_string(),
                 executable_path: r"C:\Java\17\bin\java.exe".to_string(),
                 discovery_sources: vec!["Test".to_string()],
@@ -4525,8 +4574,7 @@ mod tests {
                 compatibility_status: PaperCompatibilityStatus::PendingTargetVersion,
                 compatibility_note: String::new(),
                 diagnostic_message: Some("Executable not found".to_string()),
-            }
-        });
+            });
         assert!(!missing.valid);
         assert!(!missing.compatible);
 
@@ -4975,7 +5023,10 @@ mod tests {
             write_server_state_file(&inst_dir, &st).unwrap();
             fs::write(server_dir.join("eula.txt"), "eula=true\n").unwrap();
             ensure_baseline_server_properties(&server_dir).unwrap();
-            (created.instance.instance_id, created.instance.updated_at_epoch_ms)
+            (
+                created.instance.instance_id,
+                created.instance.updated_at_epoch_ms,
+            )
         };
 
         let (id_a, updated_a) = make_ready_instance("Alpha");
@@ -4984,7 +5035,8 @@ mod tests {
         let pm = ServerProcessManager::default();
         let dm = ServerDownloadManager::default();
 
-        pm.start_server_instance(&base, &id_a, Some(21), &dm).unwrap();
+        pm.start_server_instance(&base, &id_a, Some(21), &dm)
+            .unwrap();
         thread::sleep(Duration::from_millis(200));
 
         // Instance B must remain unaffected while Instance A is running.
@@ -5608,7 +5660,10 @@ mod tests {
         assert!(validate_log_file_name("LPT9.extra.log").is_err());
         assert!(validate_log_file_name("bad..log").is_err());
         assert!(validate_log_file_name("bad .log").is_err());
-        assert_eq!(validate_log_file_name("console.log").unwrap(), "console.log");
+        assert_eq!(
+            validate_log_file_name("console.log").unwrap(),
+            "console.log"
+        );
 
         // Exact lossless forward pagination (Window -> Newer) with zero skipped lines.
         let base = std::env::temp_dir().join(format!(
@@ -5683,7 +5738,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(tail.lines, vec!["line-20", "line-21", "line-22", "line-23", "line-24"]);
+        assert_eq!(
+            tail.lines,
+            vec!["line-20", "line-21", "line-22", "line-23", "line-24"]
+        );
         assert_eq!(tail.start_byte_offset, p3.start_byte_offset);
         assert!(tail.has_older);
         assert!(!tail.has_newer);
@@ -5693,11 +5751,8 @@ mod tests {
 
     #[test]
     fn s16_download_completion_message_distinguishes_sha256_from_structural_only() {
-        let verified = format_download_completion_message(
-            "1.21.4",
-            120,
-            "SHA-256 verified (abc123)",
-        );
+        let verified =
+            format_download_completion_message("1.21.4", 120, "SHA-256 verified (abc123)");
         assert!(verified.contains("SHA-256 verified"));
 
         let structural = format_download_completion_message(

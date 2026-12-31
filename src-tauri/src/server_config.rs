@@ -319,7 +319,11 @@ fn validate_level_name(value: &str) -> AppResult<()> {
             "'level-name' contains characters not allowed on Windows.".to_string(),
         ));
     }
-    let stem = value.split('.').next().unwrap_or(value).to_ascii_uppercase();
+    let stem = value
+        .split('.')
+        .next()
+        .unwrap_or(value)
+        .to_ascii_uppercase();
     if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
         return Err(AppError::InvalidInput(format!(
             "'level-name' cannot use reserved Windows name '{value}'."
@@ -379,8 +383,7 @@ pub fn validate_property_update(raw_key: &str, value: &str) -> AppResult<(String
         "server-ip" => {
             if !value.is_empty() && value.parse::<IpAddr>().is_err() {
                 return Err(AppError::InvalidInput(
-                    "'server-ip' must be empty (default) or a valid IPv4/IPv6 address."
-                        .to_string(),
+                    "'server-ip' must be empty (default) or a valid IPv4/IPv6 address.".to_string(),
                 ));
             }
         }
@@ -423,8 +426,7 @@ fn validate_backup_id(raw: &str) -> AppResult<String> {
     }
     if !trimmed.starts_with(BACKUP_FILE_PREFIX) || !trimmed.ends_with(BACKUP_FILE_SUFFIX) {
         return Err(AppError::InvalidInput(
-            "Backup identifier does not match managed server.properties backup naming."
-                .to_string(),
+            "Backup identifier does not match managed server.properties backup naming.".to_string(),
         ));
     }
     if !trimmed
@@ -765,9 +767,8 @@ fn read_regular_properties_file(
             "server.properties exceeds safety limit of {MAX_SERVER_PROPERTIES_BYTES} bytes."
         )));
     }
-    let file = File::open(props_path).map_err(|err| {
-        AppError::Internal(format!("Could not read server.properties: {err}"))
-    })?;
+    let file = File::open(props_path)
+        .map_err(|err| AppError::Internal(format!("Could not read server.properties: {err}")))?;
     let mut bytes = Vec::new();
     file.take(MAX_SERVER_PROPERTIES_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -812,7 +813,10 @@ fn write_server_properties_atomically(server_dir: &Path, content: &str) -> AppRe
                 "Could not prepare temporary server.properties file: {err}"
             ))
         })?;
-    if let Err(err) = file.write_all(content.as_bytes()).and_then(|()| file.sync_all()) {
+    if let Err(err) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::Internal(format!(
             "Failed writing temporary server.properties file: {err}"
@@ -1034,7 +1038,10 @@ pub fn save_server_properties_in_dir(
 
     // Create a unique non-overwriting backup before replacing an existing file.
     let backup_created = if let Some(orig_bytes) = backup_bytes {
-        Some(create_unique_backup_from_bytes(&canonical_dir, &orig_bytes)?)
+        Some(create_unique_backup_from_bytes(
+            &canonical_dir,
+            &orig_bytes,
+        )?)
     } else {
         None
     };
@@ -1250,10 +1257,11 @@ mod tests {
         let dup_sample = "motd=First\nmotd=Second\nserver-port=25565\n";
         let mut dup_parsed = parse_server_properties(dup_sample);
         assert_eq!(dup_parsed.duplicate_keys, vec!["motd"]);
-        assert!(
-            apply_property_updates(&mut dup_parsed, &[("motd".to_string(), "New".to_string())])
-                .is_err()
-        );
+        assert!(apply_property_updates(
+            &mut dup_parsed,
+            &[("motd".to_string(), "New".to_string())]
+        )
+        .is_err());
         // Updating non-duplicate key still works cleanly without dropping duplicate lines.
         let ok_dup = apply_property_updates(
             &mut dup_parsed,
@@ -1269,10 +1277,11 @@ mod tests {
         let bad_sample = "motd=Ok\nTHIS IS BROKEN\n";
         let mut bad_parsed = parse_server_properties(bad_sample);
         assert_eq!(bad_parsed.malformed_lines.len(), 1);
-        assert!(
-            apply_property_updates(&mut bad_parsed, &[("motd".to_string(), "New".to_string())])
-                .is_err()
-        );
+        assert!(apply_property_updates(
+            &mut bad_parsed,
+            &[("motd".to_string(), "New".to_string())]
+        )
+        .is_err());
     }
 
     #[test]
@@ -1427,7 +1436,11 @@ mod tests {
         let backups_dir = _inst_dir
             .join(CONFIG_BACKUPS_PARENT_DIR)
             .join(CONFIG_BACKUPS_SUBDIR);
-        fs::write(backups_dir.join(&bad_backup_id), "motd=OK\nnot-a-valid-line\n").unwrap();
+        fs::write(
+            backups_dir.join(&bad_backup_id),
+            "motd=OK\nnot-a-valid-line\n",
+        )
+        .unwrap();
         assert!(restore_server_properties_backup_in_dir(
             &base,
             RestoreServerPropertiesInput {
@@ -1439,7 +1452,9 @@ mod tests {
             &pm,
         )
         .is_err());
-        assert!(fs::read_to_string(&props_path).unwrap().contains("max-players=35"));
+        assert!(fs::read_to_string(&props_path)
+            .unwrap()
+            .contains("max-players=35"));
         let _ = fs::remove_file(backups_dir.join(&bad_backup_id));
 
         // Restore backup #1 safely (creates pre-restore backup #3!)

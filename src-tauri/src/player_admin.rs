@@ -567,7 +567,9 @@ fn load_json_array_safely(server_dir: &Path, file_name: &str) -> LoadedJsonArray
         if opened_meta.dev() != pre_meta.dev() || opened_meta.ino() != pre_meta.ino() {
             return LoadedJsonArray::Error {
                 status: PermissionFileStatus::AccessDenied,
-                message: format!("{file_name} was replaced concurrently while opening. Refresh and try again."),
+                message: format!(
+                    "{file_name} was replaced concurrently while opening. Refresh and try again."
+                ),
             };
         }
     }
@@ -693,9 +695,8 @@ fn verify_and_create_backup(
         })?;
         validate_directory_chain_no_symlinks(&backup_root)?;
     }
-    let canonical_backup_root = fs::canonicalize(&backup_root).map_err(|err| {
-        AppError::Internal(format!("Could not verify backup directory: {err}"))
-    })?;
+    let canonical_backup_root = fs::canonicalize(&backup_root)
+        .map_err(|err| AppError::Internal(format!("Could not verify backup directory: {err}")))?;
     if !canonical_backup_root.starts_with(canonical_instance_dir) {
         return Err(AppError::InvalidInput(
             "Player permission backup directory escaped managed instance containment.".to_string(),
@@ -838,9 +839,8 @@ fn write_json_array_offline_safely(
         None => None,
     };
 
-    let serialized = serde_json::to_vec_pretty(&Value::Array(items.to_vec())).map_err(|err| {
-        AppError::Internal(format!("Could not serialize {file_name}: {err}"))
-    })?;
+    let serialized = serde_json::to_vec_pretty(&Value::Array(items.to_vec()))
+        .map_err(|err| AppError::Internal(format!("Could not serialize {file_name}: {err}")))?;
     let mut final_bytes = serialized;
     final_bytes.push(b'\n');
     let expected_new_sha = sha256_hex(&final_bytes);
@@ -854,7 +854,10 @@ fn write_json_array_offline_safely(
             .map_err(|err| {
                 AppError::Internal(format!("Could not create temp file for {file_name}: {err}"))
             })?;
-        if let Err(err) = tmp_file.write_all(&final_bytes).and_then(|()| tmp_file.sync_all()) {
+        if let Err(err) = tmp_file
+            .write_all(&final_bytes)
+            .and_then(|()| tmp_file.sync_all())
+        {
             let _ = fs::remove_file(&tmp_path);
             return Err(AppError::Internal(format!(
                 "Could not write temp file for {file_name}: {err}"
@@ -908,16 +911,17 @@ fn write_json_array_offline_safely(
     }
 
     // Verify resulting file matches expected SHA-256 and parses as a JSON array.
-    let verify_bytes = fs::read(&dest_path).map_err(|err| {
-        AppError::Internal(format!("Could not verify saved {file_name}: {err}"))
-    })?;
+    let verify_bytes = fs::read(&dest_path)
+        .map_err(|err| AppError::Internal(format!("Could not verify saved {file_name}: {err}")))?;
     if sha256_hex(&verify_bytes) != expected_new_sha {
         return Err(AppError::Internal(format!(
             "Saved {file_name} did not match expected checksum after write. Check backup in backups/{PLAYER_BACKUPS_DIR_NAME}/."
         )));
     }
     let verify_val: Value = serde_json::from_slice(&verify_bytes).map_err(|err| {
-        AppError::Internal(format!("Saved {file_name} failed JSON re-parse check: {err}"))
+        AppError::Internal(format!(
+            "Saved {file_name} failed JSON re-parse check: {err}"
+        ))
     })?;
     if !verify_val.is_array() {
         return Err(AppError::Internal(format!(
@@ -965,7 +969,8 @@ fn collect_known_identity_index(server_dir: &Path) -> KnownIdentityIndex {
         "ops.json",
         "banned-players.json",
     ] {
-        if let LoadedJsonArray::Valid { items, .. } = load_json_array_safely(server_dir, file_name) {
+        if let LoadedJsonArray::Valid { items, .. } = load_json_array_safely(server_dir, file_name)
+        {
             for item in items {
                 if let (Some(name), Some(uuid)) = (entry_name(&item), entry_uuid(&item)) {
                     if validate_player_name(&name).is_ok() {
@@ -1128,7 +1133,9 @@ fn extract_log_time_prefix(raw_line: &str) -> Option<String> {
 /// Parses PaperMC / vanilla `list uuids` (or `list`) response line strictly:
 /// - `There are 0 of a max of 20 players online:`
 /// - `There are 2 of a max of 20 players online: Steve (uuid), Alex`
-pub(crate) fn parse_online_list_response(raw_line: &str) -> Option<(u32, u32, Vec<(String, Option<String>)>)> {
+pub(crate) fn parse_online_list_response(
+    raw_line: &str,
+) -> Option<(u32, u32, Vec<(String, Option<String>)>)> {
     let body = strip_ansi_and_log_prefix(raw_line);
     if is_chat_or_spoof_body(&body) {
         return None;
@@ -1233,10 +1240,14 @@ fn parse_player_history(
     let mut saw_any_source = false;
 
     // 1. usercache.json provides trustworthy local name <-> UUID mappings.
-    if let LoadedJsonArray::Valid { items, .. } = load_json_array_safely(server_dir, "usercache.json") {
+    if let LoadedJsonArray::Valid { items, .. } =
+        load_json_array_safely(server_dir, "usercache.json")
+    {
         saw_any_source = true;
         for item in items {
-            let Some(name) = entry_name(&item) else { continue };
+            let Some(name) = entry_name(&item) else {
+                continue;
+            };
             if validate_player_name(&name).is_err() {
                 continue;
             }
@@ -1272,7 +1283,10 @@ fn parse_player_history(
                 max_lines: Some(500),
             },
         ) {
-            Ok(report) => (Some(report.lines), "logs/latest.log (managed console history)"),
+            Ok(report) => (
+                Some(report.lines),
+                "logs/latest.log (managed console history)",
+            ),
             Err(_) => (None, "logs/latest.log"),
         },
     };
@@ -1346,7 +1360,11 @@ fn parse_player_history(
     }
 
     let mut list: Vec<PlayerHistoryEntry> = records.into_values().collect();
-    list.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    list.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
     if list.len() > MAX_PLAYER_HISTORY_ENTRIES {
         list.truncate(MAX_PLAYER_HISTORY_ENTRIES);
     }
@@ -1413,7 +1431,12 @@ fn match_command_feedback_with_policy(
         let lower_body = body.to_ascii_lowercase();
         match action_tag {
             "whitelist_add" => {
-                if starts_with_player_phrase(&lower_body, "added ", &lower_target, " to the whitelist") {
+                if starts_with_player_phrase(
+                    &lower_body,
+                    "added ",
+                    &lower_target,
+                    " to the whitelist",
+                ) {
                     return Some((
                         PlayerActionOutcome::Confirmed,
                         format!("Confirmed: {target_name} was added to the server whitelist."),
@@ -1436,7 +1459,12 @@ fn match_command_feedback_with_policy(
                 }
             }
             "whitelist_remove" => {
-                if starts_with_player_phrase(&lower_body, "removed ", &lower_target, " from the whitelist") {
+                if starts_with_player_phrase(
+                    &lower_body,
+                    "removed ",
+                    &lower_target,
+                    " from the whitelist",
+                ) {
                     return Some((
                         PlayerActionOutcome::Confirmed,
                         format!("Confirmed: {target_name} was removed from the server whitelist."),
@@ -1452,7 +1480,12 @@ fn match_command_feedback_with_policy(
                 }
             }
             "op_grant" => {
-                if starts_with_player_phrase(&lower_body, "made ", &lower_target, " a server operator") {
+                if starts_with_player_phrase(
+                    &lower_body,
+                    "made ",
+                    &lower_target,
+                    " a server operator",
+                ) {
                     return Some((
                         PlayerActionOutcome::Confirmed,
                         format!("Confirmed: {target_name} now has operator (OP) privileges."),
@@ -1582,7 +1615,8 @@ fn send_and_confirm_live_command(
         )
     })?;
 
-    let Some((run_id, status, before_seq, accepting)) = pm.get_console_cursor_snapshot(valid_id) else {
+    let Some((run_id, status, before_seq, accepting)) = pm.get_console_cursor_snapshot(valid_id)
+    else {
         return Err(AppError::InvalidInput(
             "Server instance is not currently running. Wait for it to start or manage offline files while stopped."
                 .to_string(),
@@ -1636,12 +1670,9 @@ fn send_and_confirm_live_command(
                 None,
             ));
         };
-        if let Some((outcome, msg, evidence)) = match_command_feedback_with_policy(
-            action_tag,
-            target_name,
-            &lines,
-            allow_playerless,
-        ) {
+        if let Some((outcome, msg, evidence)) =
+            match_command_feedback_with_policy(action_tag, target_name, &lines, allow_playerless)
+        {
             return Ok((active_run_id, outcome, msg, Some(evidence)));
         }
         if cur_status != InstanceLifecycleState::Running || !cur_accepting {
@@ -1670,7 +1701,14 @@ fn query_online_players_internal(
     expected_run_id: Option<u64>,
     timeout_ms: u64,
     issue_command: bool,
-) -> AppResult<(OnlineQueryStatus, Option<u32>, Option<u32>, Vec<(String, Option<String>)>, String, Option<String>)> {
+) -> AppResult<(
+    OnlineQueryStatus,
+    Option<u32>,
+    Option<u32>,
+    Vec<(String, Option<String>)>,
+    String,
+    Option<String>,
+)> {
     let Some((run_id, status, _initial_seq, _initial_accepting)) =
         pm.get_console_cursor_snapshot(valid_id)
     else {
@@ -1679,7 +1717,8 @@ fn query_online_players_internal(
             None,
             None,
             Vec::new(),
-            "Server is not running. Start this PaperMC instance to inspect online players.".to_string(),
+            "Server is not running. Start this PaperMC instance to inspect online players."
+                .to_string(),
             None,
         ));
     };
@@ -1720,7 +1759,9 @@ fn query_online_players_internal(
                 if line.stream != ConsoleStreamKind::Stdout {
                     continue;
                 }
-                if let Some((online_count, max_players, players)) = parse_online_list_response(&line.line) {
+                if let Some((online_count, max_players, players)) =
+                    parse_online_list_response(&line.line)
+                {
                     let st = if online_count == 0 {
                         OnlineQueryStatus::NoPlayersOnline
                     } else {
@@ -1731,7 +1772,14 @@ fn query_online_players_internal(
                     } else {
                         format!("Showing last observed console report ({online_count} / {max_players}). Click Refresh Online for live status.")
                     };
-                    return Ok((st, Some(online_count), Some(max_players), players, msg, Some(strip_ansi_and_log_prefix(&line.line))));
+                    return Ok((
+                        st,
+                        Some(online_count),
+                        Some(max_players),
+                        players,
+                        msg,
+                        Some(strip_ansi_and_log_prefix(&line.line)),
+                    ));
                 }
             }
         }
@@ -1762,13 +1810,15 @@ fn query_online_players_internal(
         }
     };
 
-    let Some((run_id, status, before_seq, accepting)) = pm.get_console_cursor_snapshot(valid_id) else {
+    let Some((run_id, status, before_seq, accepting)) = pm.get_console_cursor_snapshot(valid_id)
+    else {
         return Ok((
             OnlineQueryStatus::ServerNotRunning,
             None,
             None,
             Vec::new(),
-            "Server is not running. Start this PaperMC instance to inspect online players.".to_string(),
+            "Server is not running. Start this PaperMC instance to inspect online players."
+                .to_string(),
             None,
         ));
     };
@@ -1817,7 +1867,9 @@ fn query_online_players_internal(
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-        let Some((cur_status, lines, cur_acc)) = pm.read_console_lines_after(valid_id, run_id, before_seq) else {
+        let Some((cur_status, lines, cur_acc)) =
+            pm.read_console_lines_after(valid_id, run_id, before_seq)
+        else {
             return Ok((
                 OnlineQueryStatus::Unavailable,
                 None,
@@ -1831,7 +1883,9 @@ fn query_online_players_internal(
             if line.stream != ConsoleStreamKind::Stdout {
                 continue;
             }
-            if let Some((online_count, max_players, players)) = parse_online_list_response(&line.line) {
+            if let Some((online_count, max_players, players)) =
+                parse_online_list_response(&line.line)
+            {
                 let st = if online_count == 0 && players.is_empty() {
                     OnlineQueryStatus::NoPlayersOnline
                 } else {
@@ -1840,7 +1894,9 @@ fn query_online_players_internal(
                 let msg = if online_count == 0 {
                     format!("0 of {max_players} players currently online.")
                 } else {
-                    format!("Refreshed online list: {online_count} of {max_players} players online.")
+                    format!(
+                        "Refreshed online list: {online_count} of {max_players} players online."
+                    )
                 };
                 return Ok((
                     st,
@@ -1858,7 +1914,8 @@ fn query_online_players_internal(
                 None,
                 None,
                 Vec::new(),
-                "Server stopped or closed stdin before replying to the online player query.".to_string(),
+                "Server stopped or closed stdin before replying to the online player query."
+                    .to_string(),
                 None,
             ));
         }
@@ -1883,11 +1940,15 @@ pub fn get_player_admin_snapshot_in_dir(
     let (valid_id, _canonical_instance_dir, server_dir) =
         resolve_server_dir_checked(base_data_dir, instance_id)?;
 
-    let (lifecycle_state, run_id, stdin_available) = match pm.get_console_cursor_snapshot(&valid_id) {
+    let (lifecycle_state, run_id, stdin_available) = match pm.get_console_cursor_snapshot(&valid_id)
+    {
         Some((r, st, _seq, acc)) => (
             st,
             Some(r),
-            acc && matches!(st, InstanceLifecycleState::Starting | InstanceLifecycleState::Running),
+            acc && matches!(
+                st,
+                InstanceLifecycleState::Starting | InstanceLifecycleState::Running
+            ),
         ),
         None => (InstanceLifecycleState::Stopped, None, false),
     };
@@ -1940,7 +2001,9 @@ pub fn get_player_admin_snapshot_in_dir(
 
     let online_known = matches!(
         online_status,
-        OnlineQueryStatus::Refreshed | OnlineQueryStatus::NoPlayersOnline | OnlineQueryStatus::Stale
+        OnlineQueryStatus::Refreshed
+            | OnlineQueryStatus::NoPlayersOnline
+            | OnlineQueryStatus::Stale
     );
     let online_set: HashMap<String, bool> = online_raw
         .iter()
@@ -2246,9 +2309,7 @@ pub fn manage_whitelist_in_dir(
     }
 
     // Offline safe JSON editing (only while stopped).
-    let _guard = player_io_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _guard = player_io_lock().lock().unwrap_or_else(|p| p.into_inner());
     if pm.is_instance_active(&valid_id) {
         return Err(AppError::InvalidInput(
             "Server started while preparing offline whitelist update. Refresh and run it live."
@@ -2264,16 +2325,19 @@ pub fn manage_whitelist_in_dir(
 
     let (target_uuid, message, action_label) = match input.action {
         WhitelistActionKind::Add => {
-            if items
-                .iter()
-                .any(|v| entry_name(v).map(|n| n.to_ascii_lowercase()) == Some(lower_target.clone()))
-            {
+            if items.iter().any(|v| {
+                entry_name(v).map(|n| n.to_ascii_lowercase()) == Some(lower_target.clone())
+            }) {
                 return Err(AppError::InvalidInput(format!(
                     "{valid_name} is already on the whitelist. No changes were made."
                 )));
             }
-            let uuid = resolve_offline_uuid(&server_dir, &valid_name, input.player_uuid.as_deref())?;
-            if items.iter().any(|v| entry_uuid(v).as_deref() == Some(uuid.as_str())) {
+            let uuid =
+                resolve_offline_uuid(&server_dir, &valid_name, input.player_uuid.as_deref())?;
+            if items
+                .iter()
+                .any(|v| entry_uuid(v).as_deref() == Some(uuid.as_str()))
+            {
                 return Err(AppError::InvalidInput(format!(
                     "An entry with UUID {uuid} is already on the whitelist. No changes were made."
                 )));
@@ -2400,9 +2464,7 @@ pub fn manage_operator_in_dir(
         });
     }
 
-    let _guard = player_io_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _guard = player_io_lock().lock().unwrap_or_else(|p| p.into_inner());
     if pm.is_instance_active(&valid_id) {
         return Err(AppError::InvalidInput(
             "Server started while preparing offline operator update. Refresh and run it live."
@@ -2418,16 +2480,19 @@ pub fn manage_operator_in_dir(
 
     let (target_uuid, message, action_label) = match input.action {
         OperatorActionKind::Grant => {
-            if items
-                .iter()
-                .any(|v| entry_name(v).map(|n| n.to_ascii_lowercase()) == Some(lower_target.clone()))
-            {
+            if items.iter().any(|v| {
+                entry_name(v).map(|n| n.to_ascii_lowercase()) == Some(lower_target.clone())
+            }) {
                 return Err(AppError::InvalidInput(format!(
                     "{valid_name} is already an operator in ops.json. No changes were made."
                 )));
             }
-            let uuid = resolve_offline_uuid(&server_dir, &valid_name, input.player_uuid.as_deref())?;
-            if items.iter().any(|v| entry_uuid(v).as_deref() == Some(uuid.as_str())) {
+            let uuid =
+                resolve_offline_uuid(&server_dir, &valid_name, input.player_uuid.as_deref())?;
+            if items
+                .iter()
+                .any(|v| entry_uuid(v).as_deref() == Some(uuid.as_str()))
+            {
                 return Err(AppError::InvalidInput(format!(
                     "An operator with UUID {uuid} already exists in ops.json. No changes were made."
                 )));
@@ -2435,7 +2500,10 @@ pub fn manage_operator_in_dir(
             let mut obj = Map::new();
             obj.insert("uuid".to_string(), Value::String(uuid.clone()));
             obj.insert("name".to_string(), Value::String(valid_name.clone()));
-            obj.insert("level".to_string(), Value::Number(serde_json::Number::from(4)));
+            obj.insert(
+                "level".to_string(),
+                Value::Number(serde_json::Number::from(4)),
+            );
             obj.insert("bypassesPlayerLimit".to_string(), Value::Bool(false));
             items.push(Value::Object(obj));
             (
@@ -2605,9 +2673,7 @@ pub fn manage_player_ban_in_dir(
         });
     }
 
-    let _guard = player_io_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _guard = player_io_lock().lock().unwrap_or_else(|p| p.into_inner());
     if pm.is_instance_active(&valid_id) {
         return Err(AppError::InvalidInput(
             "Server started while preparing offline ban list update. Refresh and run it live."
@@ -2623,16 +2689,19 @@ pub fn manage_player_ban_in_dir(
 
     let (target_uuid, message, action_label) = match input.action {
         BanActionKind::Ban => {
-            if items
-                .iter()
-                .any(|v| entry_name(v).map(|n| n.to_ascii_lowercase()) == Some(lower_target.clone()))
-            {
+            if items.iter().any(|v| {
+                entry_name(v).map(|n| n.to_ascii_lowercase()) == Some(lower_target.clone())
+            }) {
                 return Err(AppError::InvalidInput(format!(
                     "{valid_name} is already banned in banned-players.json. No changes were made."
                 )));
             }
-            let uuid = resolve_offline_uuid(&server_dir, &valid_name, input.player_uuid.as_deref())?;
-            if items.iter().any(|v| entry_uuid(v).as_deref() == Some(uuid.as_str())) {
+            let uuid =
+                resolve_offline_uuid(&server_dir, &valid_name, input.player_uuid.as_deref())?;
+            if items
+                .iter()
+                .any(|v| entry_uuid(v).as_deref() == Some(uuid.as_str()))
+            {
                 return Err(AppError::InvalidInput(format!(
                     "A ban entry with UUID {uuid} already exists in banned-players.json. No changes were made."
                 )));
@@ -2644,13 +2713,14 @@ pub fn manage_player_ban_in_dir(
                 "created".to_string(),
                 Value::String(format_iso8601_utc_approx(current_epoch_ms())),
             );
-            obj.insert("source".to_string(), Value::String("SHADOW MC HOST".to_string()));
+            obj.insert(
+                "source".to_string(),
+                Value::String("SHADOW MC HOST".to_string()),
+            );
             obj.insert("expires".to_string(), Value::String("forever".to_string()));
             obj.insert(
                 "reason".to_string(),
-                Value::String(
-                    valid_reason.unwrap_or_else(|| "Banned by an operator.".to_string()),
-                ),
+                Value::String(valid_reason.unwrap_or_else(|| "Banned by an operator.".to_string())),
             );
             items.push(Value::Object(obj));
             (
@@ -2780,8 +2850,10 @@ mod tests {
 
     #[test]
     fn stage12_online_list_parsing_and_feedback_matching() {
-        let zero = parse_online_list_response("[12:00:00 INFO]: There are 0 of a max of 20 players online:")
-            .unwrap();
+        let zero = parse_online_list_response(
+            "[12:00:00 INFO]: There are 0 of a max of 20 players online:",
+        )
+        .unwrap();
         assert_eq!(zero.0, 0);
         assert_eq!(zero.1, 20);
         assert!(zero.2.is_empty());
@@ -3019,7 +3091,9 @@ mod tests {
         let kicked = match_command_feedback(
             "kick",
             "Steve",
-            &[mk("\u{009b}32m[12:00:00 INFO]: Kicked Steve: AFK\u{009b}0m")],
+            &[mk(
+                "\u{009b}32m[12:00:00 INFO]: Kicked Steve: AFK\u{009b}0m",
+            )],
         )
         .unwrap();
         assert_eq!(kicked.0, PlayerActionOutcome::Confirmed);
@@ -3178,32 +3252,47 @@ mod tests {
         assert!(match_command_feedback(
             "kick",
             "Steve",
-            &[mk(ConsoleStreamKind::Stdout, "[12:00:00 INFO]: <Griefer> Kicked Steve")]
+            &[mk(
+                ConsoleStreamKind::Stdout,
+                "[12:00:00 INFO]: <Griefer> Kicked Steve"
+            )]
         )
         .is_none());
         assert!(match_command_feedback(
             "kick",
             "Steve",
-            &[mk(ConsoleStreamKind::Stdout, "[12:00:00 INFO]: [Not Secure] <Griefer> No player was found")]
+            &[mk(
+                ConsoleStreamKind::Stdout,
+                "[12:00:00 INFO]: [Not Secure] <Griefer> No player was found"
+            )]
         )
         .is_none());
         assert!(match_command_feedback(
             "op_grant",
             "Griefer",
-            &[mk(ConsoleStreamKind::Stdout, "[12:00:00 INFO]: [Server] Made Griefer a server operator")]
+            &[mk(
+                ConsoleStreamKind::Stdout,
+                "[12:00:00 INFO]: [Server] Made Griefer a server operator"
+            )]
         )
         .is_none());
         // Stderr and System lines MUST NOT confirm commands.
         assert!(match_command_feedback(
             "ban",
             "Steve",
-            &[mk(ConsoleStreamKind::Stderr, "[12:00:00 INFO]: Banned Steve")]
+            &[mk(
+                ConsoleStreamKind::Stderr,
+                "[12:00:00 INFO]: Banned Steve"
+            )]
         )
         .is_none());
         assert!(match_command_feedback(
             "whitelist_add",
             "Steve",
-            &[mk(ConsoleStreamKind::System, "[12:00:00 INFO]: Added Steve to the whitelist")]
+            &[mk(
+                ConsoleStreamKind::System,
+                "[12:00:00 INFO]: Added Steve to the whitelist"
+            )]
         )
         .is_none());
 
@@ -3217,7 +3306,10 @@ mod tests {
         assert!(match_command_feedback_with_policy(
             "kick",
             "Steve",
-            &[mk(ConsoleStreamKind::Stdout, "[12:00:00 INFO]: No player was found")],
+            &[mk(
+                ConsoleStreamKind::Stdout,
+                "[12:00:00 INFO]: No player was found"
+            )],
             false
         )
         .is_none());
