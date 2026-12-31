@@ -270,8 +270,8 @@ jobs:
           $zipFile = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "release-artifacts/dist/$expectedZip").Path)
           try {
             $actualEntries = @($zipFile.Entries | ForEach-Object { $_.FullName -replace '\\', '/' } | Sort-Object)
-            $expectedEntries = @("PORTABLE_BUILD_GUIDE.md", "WINDOWS_INSTALL_GUIDE.md", "shadow-mc-host.exe")
-            if (($actualEntries -join '|') -ne ($expectedEntries -join '|')) {
+            $expectedEntries = @("PORTABLE_BUILD_GUIDE.md", "WINDOWS_INSTALL_GUIDE.md", "shadow-mc-host.exe" | Sort-Object)
+            if (($actualEntries -join '|') -cne ($expectedEntries -join '|')) {
               throw "Unexpected entries in ${expectedZip}: [$($actualEntries -join ', ')] (expected: [$($expectedEntries -join ', ')])"
             }
           } finally {
