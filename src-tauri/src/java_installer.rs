@@ -1942,6 +1942,7 @@ mod tests {
             next_unique_id("t")
         ));
         let managed = base.join("runtimes").join("java");
+        fs::create_dir_all(&managed).expect("create managed");
         let zip_path = base.join("bad_runtime.zip");
         let exe_entry = if cfg!(windows) {
             "jdk-21/bin/java.exe"
