@@ -701,7 +701,7 @@ fn read_record_from_metadata_file(
         ));
     }
     let mut buf = Vec::new();
-    file.by_ref()
+    std::io::Read::by_ref(&mut file)
         .take(MAX_INSTANCE_FILE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|err| format!("Could not read metadata file: {err}"))?;

@@ -413,8 +413,7 @@ fn load_app_settings_unlocked(base_data_dir: &Path) -> AppSettingsSnapshot {
     }
 
     let mut buf = Vec::new();
-    if let Err(err) = file
-        .by_ref()
+    if let Err(err) = std::io::Read::by_ref(&mut file)
         .take(MAX_APP_SETTINGS_BYTES + 1)
         .read_to_end(&mut buf)
     {

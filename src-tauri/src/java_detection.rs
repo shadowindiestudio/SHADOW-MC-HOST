@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::Read;
@@ -15,7 +15,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum JavaValidationStatus {
     DetectedValid,

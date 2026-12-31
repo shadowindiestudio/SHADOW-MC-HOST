@@ -537,7 +537,7 @@ fn load_json_array_safely(server_dir: &Path, file_name: &str) -> LoadedJsonArray
             ),
         };
     }
-    let mut file = match File::open(&path) {
+    let file = match File::open(&path) {
         Ok(f) => f,
         Err(err) => {
             return LoadedJsonArray::Error {
@@ -773,7 +773,7 @@ fn write_json_array_offline_safely(
                     "Refused unsafe symbolic link, reparse point, or non-regular file at {file_name}."
                 )));
             }
-            let mut f = File::open(&dest_path).map_err(|err| {
+            let f = File::open(&dest_path).map_err(|err| {
                 AppError::Internal(format!("Could not open current {file_name}: {err}"))
             })?;
             let opened_meta = f.metadata().map_err(|err| {

@@ -552,8 +552,7 @@ fn load_profile_state_unlocked(base_data_dir: &Path) -> StartupProfileState {
     }
 
     let mut buf = Vec::new();
-    if let Err(err) = file
-        .by_ref()
+    if let Err(err) = std::io::Read::by_ref(&mut file)
         .take(MAX_PROFILE_FILE_BYTES + 1)
         .read_to_end(&mut buf)
     {

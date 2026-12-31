@@ -11,8 +11,8 @@ use crate::java_installer::{
     verify_subtree_has_no_symlinks,
 };
 use crate::papermc::{
-    get_papermc_version_details, validate_minecraft_version, validate_papermc_download_url,
-    validate_parsed_papermc_url, PaperCacheState,
+    get_papermc_version_details, validate_papermc_download_url, validate_parsed_papermc_url,
+    PaperCacheState,
 };
 use crate::server_instances::{
     instance_io_lock, is_supported_absolute_java_path, read_instance_record_in_dir,
@@ -533,7 +533,7 @@ pub fn read_server_state_file(instance_dir: &Path) -> AppResult<ServerLifecycleS
         ));
     }
     let mut buf = Vec::new();
-    file.by_ref()
+    std::io::Read::by_ref(&mut file)
         .take(MAX_SERVER_STATE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|err| AppError::FileAccess(format!("Could not read server-state.json: {err}")))?;
@@ -3202,7 +3202,7 @@ impl ServerProcessManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                let msg = format!(
+                let mut msg = format!(
                     "Failed to launch the Java server process ({err}). The server is not running. Your world and configuration files are safe. Verify the selected Java runtime and try starting again."
                 );
                 if let Ok(mut guard) = self.inner.lock() {

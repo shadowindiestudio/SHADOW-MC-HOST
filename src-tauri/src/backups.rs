@@ -996,7 +996,8 @@ fn resolve_instance_backup_dirs(
     let root = resolve_instances_root(base_data_dir);
     let dir = resolve_managed_instance_dir(&root, &valid_id)?;
     let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
-    let record = read_instance_record_in_dir(&canonical_dir, &valid_id)?;
+    let record = read_instance_record_in_dir(&canonical_dir, &valid_id)
+        .map_err(AppError::InvalidInput)?;
 
     let server_dir = canonical_dir.join("server");
     let backups_parent = canonical_dir.join(BACKUPS_PARENT_DIR);
@@ -1101,7 +1102,7 @@ fn read_manifest_and_digest_from_dir(backup_dir: &Path) -> AppResult<(BackupMani
             "Backup manifest.json exceeds maximum safe size.".to_string(),
         ));
     }
-    let mut file =
+    let file =
         File::open(&manifest_path).map_err(|e| map_io_error("opening backup manifest", e))?;
     let meta_after = file
         .metadata()
@@ -1339,8 +1340,7 @@ fn load_preferences_from_dir(backups_parent: &Path, instance_id: &str) -> Backup
         return BackupPreferences::defaults_for(instance_id);
     }
     let mut buf = Vec::new();
-    if file
-        .by_ref()
+    if std::io::Read::by_ref(&mut file)
         .take(MAX_PREFS_BYTES + 1)
         .read_to_end(&mut buf)
         .is_err()
@@ -1440,7 +1440,7 @@ fn read_active_tx_journal(
         ));
     }
     let mut buf = Vec::new();
-    file.by_ref()
+    std::io::Read::by_ref(&mut file)
         .take(MAX_TX_FILE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|err| {
@@ -3122,7 +3122,7 @@ pub fn restore_backup_in_dir(
     Ok(RestoreBackupResult {
         tx_id,
         instance_id: valid_id,
-        backup_id: valid_backup_id,
+        backup_id: valid_backup_id.clone(),
         phase: RestoreTransactionPhase::Completed,
         restored_file_count: manifest.total_file_count,
         restored_size_bytes: manifest.total_size_bytes,
