@@ -2112,6 +2112,7 @@ pub fn verify_backup_in_dir(
 
 // --- Retention & Deletion ---
 
+#[allow(dead_code)]
 pub fn apply_retention_in_dir(
     full_backups_dir: &Path,
     staging_dir: &Path,
@@ -2282,6 +2283,7 @@ pub fn delete_backup_in_dir(
 
 // --- Create Backup ---
 
+#[allow(dead_code)]
 pub fn create_backup_core_in_dir(
     base_data_dir: &Path,
     instance_id: &str,
@@ -2303,6 +2305,7 @@ pub fn create_backup_core_in_dir(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_backup_core_with_token(
     base_data_dir: &Path,
     instance_id: &str,

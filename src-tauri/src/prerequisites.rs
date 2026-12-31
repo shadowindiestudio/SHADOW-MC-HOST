@@ -121,6 +121,7 @@ pub fn recommend_java_major_for_paper(
     minimum_java_version
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_prerequisites_report(
     profile_state: &StartupProfileState,
     readiness: &SystemReadinessSnapshot,

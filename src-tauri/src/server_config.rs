@@ -751,6 +751,7 @@ fn create_unique_backup_from_bytes(
     })
 }
 
+#[allow(clippy::type_complexity)]
 fn read_regular_properties_file(
     props_path: &Path,
 ) -> AppResult<Option<(Vec<u8>, String, u64, Option<u64>)>> {

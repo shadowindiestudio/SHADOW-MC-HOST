@@ -71,6 +71,7 @@ struct CandidateExecutable {
     sources: Vec<String>,
 }
 
+#[allow(dead_code)]
 pub fn scan_java_installations() -> JavaScanReport {
     scan_java_installations_with_managed_root(None)
 }

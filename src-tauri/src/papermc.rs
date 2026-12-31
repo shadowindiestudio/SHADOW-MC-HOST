@@ -831,7 +831,7 @@ pub fn parse_builds_json(raw: &str) -> AppResult<Vec<PaperBuildSummary>> {
         });
     }
 
-    builds.sort_by(|a, b| b.id.cmp(&a.id));
+    builds.sort_by_key(|a| std::cmp::Reverse(a.id));
     Ok(builds)
 }
 
@@ -840,6 +840,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
+    #[allow(clippy::type_complexity)]
     struct MockTransport {
         handler: Box<dyn Fn(&str) -> AppResult<HttpFetchOutcome> + Send + Sync>,
     }

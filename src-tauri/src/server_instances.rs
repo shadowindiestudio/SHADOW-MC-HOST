@@ -20,7 +20,9 @@ pub const MIN_INSTANCE_NAME_LEN: usize = 2;
 pub const MAX_INSTANCE_NAME_LEN: usize = 48;
 pub const MIN_MEMORY_MB: u32 = 512;
 pub const MAX_MEMORY_MB: u32 = 65_536;
+#[allow(dead_code)]
 pub const DEFAULT_MEMORY_MIN_MB: u32 = 1024;
+#[allow(dead_code)]
 pub const DEFAULT_MEMORY_MAX_MB: u32 = 2048;
 pub const MAX_INSTANCE_FILE_BYTES: u64 = 256 * 1024;
 
@@ -378,15 +380,14 @@ fn validate_optional_java_selection(
 
     match (id, path, major) {
         (Some(id_val), Some(path_val), Some(major_val)) => {
-            if id_val.contains('/') || id_val.contains('\\') {
-                if normalize_comparable_path_str(&id_val)
+            if (id_val.contains('/') || id_val.contains('\\'))
+                && normalize_comparable_path_str(&id_val)
                     != normalize_comparable_path_str(&path_val)
-                {
-                    return Err(AppError::InvalidInput(
-                        "Selected Java runtime identifier does not match the executable path."
-                            .to_string(),
-                    ));
-                }
+            {
+                return Err(AppError::InvalidInput(
+                    "Selected Java runtime identifier does not match the executable path."
+                        .to_string(),
+                ));
             }
             Ok((Some(id_val), Some(path_val), Some(major_val)))
         }

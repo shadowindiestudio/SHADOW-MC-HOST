@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadinessCheckStatus {
@@ -327,14 +328,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         // Empty root: unverified when running inside desktop shell, missing outside
-        let unverified = detect_webview2_in_roots(&[dir.clone()], true);
+        let unverified = detect_webview2_in_roots(std::slice::from_ref(&dir), true);
         assert_eq!(
             unverified.detection_state,
             WebView2DetectionState::Unverified
         );
         assert_eq!(unverified.readiness_status, ReadinessCheckStatus::Unknown);
 
-        let missing = detect_webview2_in_roots(&[dir.clone()], false);
+        let missing = detect_webview2_in_roots(std::slice::from_ref(&dir), false);
         assert_eq!(missing.detection_state, WebView2DetectionState::Missing);
         assert_eq!(missing.readiness_status, ReadinessCheckStatus::Missing);
 
@@ -347,7 +348,7 @@ mod tests {
         fs::create_dir_all(&ver_dir).expect("create wv2 dir");
         fs::write(ver_dir.join("msedgewebview2.exe"), b"stub").expect("write exe stub");
 
-        let detected = detect_webview2_in_roots(&[dir.clone()], true);
+        let detected = detect_webview2_in_roots(std::slice::from_ref(&dir), true);
         assert_eq!(detected.detection_state, WebView2DetectionState::Detected);
         assert_eq!(detected.readiness_status, ReadinessCheckStatus::Ready);
         assert_eq!(detected.detected_version.as_deref(), Some("131.0.2903.112"));

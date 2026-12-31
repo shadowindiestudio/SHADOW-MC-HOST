@@ -751,9 +751,7 @@ fn find_common_zip_root_prefix(archive: &mut ZipArchive<BufReader<File>>) -> Opt
         let Ok(file) = archive.by_index(i) else {
             return None;
         };
-        let Some(rel) = file.enclosed_name() else {
-            return None;
-        };
+        let rel = file.enclosed_name()?;
         let mut comps = rel.components();
         let Some(Component::Normal(first)) = comps.next() else {
             return None;
@@ -1077,6 +1075,7 @@ fn extract_and_validate_verified_archive(
 
 /// Verifies checksum of `archive_path`, safely extracts to staging, atomically moves into
 /// `dest_dir`, and executes `java -version` validation before reporting success.
+#[allow(dead_code)]
 pub fn verify_extract_and_validate_java_archive(
     archive_path: &Path,
     expected_sha256: &str,

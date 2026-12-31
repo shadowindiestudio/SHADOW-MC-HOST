@@ -676,7 +676,7 @@ fn verify_jar_file_structure(jar_path: &Path) -> AppResult<()> {
                 .to_string(),
         )
     })?;
-    if archive.len() == 0 {
+    if archive.is_empty() {
         return Err(AppError::ApiResponse(
             "Server JAR archive is empty and cannot be launched.".to_string(),
         ));
@@ -1813,6 +1813,7 @@ struct ManagedProcessEntry {
     ready_at_epoch_ms: Option<u64>,
     unexpected_exit: bool,
     pid: Option<u32>,
+    #[allow(dead_code)]
     started_at_epoch_ms: u64,
     launched_at_instant: Instant,
     stop_requested_at: Option<Instant>,
@@ -2067,14 +2068,12 @@ pub fn list_instance_log_files_in_dir(
     })?;
 
     let mut files: Vec<InstanceLogFileEntry> = Vec::new();
-    let mut scanned_entries: usize = 0;
     let mut scan_truncated = false;
-    for entry_res in entries {
+    for (scanned_entries, entry_res) in entries.enumerate() {
         if scanned_entries >= MAX_LOG_SCAN_ENTRIES {
             scan_truncated = true;
             break;
         }
-        scanned_entries += 1;
         let Ok(entry) = entry_res else {
             continue;
         };
@@ -2586,6 +2585,7 @@ pub(crate) struct ActiveProcessSnapshot {
 
 impl ServerProcessManager {
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn with_graceful_stop_timeout(timeout: Duration) -> Self {
         let inner = Arc::new(Mutex::new(ProcessManagerInner::default()));
         let shutdown_guard = Arc::new(ProcessManagerShutdownGuard {
@@ -2600,6 +2600,7 @@ impl ServerProcessManager {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn with_timeouts(
         graceful_stop_timeout: Duration,
         startup_readiness_timeout: Duration,
@@ -2704,6 +2705,7 @@ impl ServerProcessManager {
         })
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn get_active_override(
         &self,
         instance_id: &str,
@@ -2725,6 +2727,7 @@ impl ServerProcessManager {
         ))
     }
 
+    #[allow(dead_code)]
     pub fn get_console_output(
         &self,
         base_data_dir: &Path,
@@ -3839,6 +3842,7 @@ impl ServerProcessManager {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn shutdown_process_manager_inner(inner: &Arc<Mutex<ProcessManagerInner>>) {
     let targets: Vec<(
         String,

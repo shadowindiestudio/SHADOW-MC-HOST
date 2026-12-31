@@ -535,6 +535,7 @@ fn is_likely_virtual_adapter_name(name: &str) -> bool {
         || lower.contains("docker")
 }
 
+#[allow(dead_code)]
 pub fn parse_windows_ipconfig_interfaces(
     output: &str,
 ) -> (Vec<LanInterfaceCandidate>, Vec<String>) {
@@ -1590,6 +1591,7 @@ fn parse_socket_host_ip(addr: &str) -> Option<IpAddr> {
     }
 }
 
+#[allow(dead_code)]
 pub fn build_method_suitabilities(
     bind_kind: BindAddressKind,
     port_valid: bool,

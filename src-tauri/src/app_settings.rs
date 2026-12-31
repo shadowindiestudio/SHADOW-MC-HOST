@@ -141,12 +141,12 @@ fn resolve_settings_paths(base_data_dir: &Path) -> (PathBuf, PathBuf, AppSetting
 }
 
 pub fn validate_app_settings_values(min_mb: u32, max_mb: u32) -> AppResult<()> {
-    if min_mb < MIN_DEFAULT_MEMORY_MB || min_mb > MAX_DEFAULT_MEMORY_MB {
+    if !(MIN_DEFAULT_MEMORY_MB..=MAX_DEFAULT_MEMORY_MB).contains(&min_mb) {
         return Err(AppError::InvalidInput(format!(
             "Default minimum memory must be between {MIN_DEFAULT_MEMORY_MB} MiB and {MAX_DEFAULT_MEMORY_MB} MiB."
         )));
     }
-    if max_mb < MIN_DEFAULT_MEMORY_MB || max_mb > MAX_DEFAULT_MEMORY_MB {
+    if !(MIN_DEFAULT_MEMORY_MB..=MAX_DEFAULT_MEMORY_MB).contains(&max_mb) {
         return Err(AppError::InvalidInput(format!(
             "Default maximum memory must be between {MIN_DEFAULT_MEMORY_MB} MiB and {MAX_DEFAULT_MEMORY_MB} MiB."
         )));

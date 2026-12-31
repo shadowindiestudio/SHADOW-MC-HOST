@@ -80,6 +80,7 @@ pub struct ExtensionDiscoveryReport {
 }
 
 /// Minimal inert lifecycle events reserved for future extension integration.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtensionLifecycleEvent {
     BeforeServerStart { instance_id: String },
@@ -91,6 +92,7 @@ pub enum ExtensionLifecycleEvent {
 
 /// Inert internal Rust trait for future lifecycle hook integration.
 /// No dynamic loading, scripting, or subprocess execution is allowed in V1.
+#[allow(dead_code)]
 pub trait ExtensionLifecycleHook: Send + Sync {
     fn id(&self) -> &str;
     fn on_lifecycle_event(&self, event: &ExtensionLifecycleEvent) -> AppResult<()>;
@@ -111,6 +113,7 @@ impl NoopExtensionRegistry {
         ]
     }
 
+    #[allow(dead_code)]
     pub fn dispatch(&self, _event: &ExtensionLifecycleEvent) -> AppResult<usize> {
         // V1 strictly executes zero extension hooks.
         Ok(0)
@@ -881,7 +884,7 @@ mod tests {
         .expect("write alpha");
         fs::write(
             root.join("beta-bad-utf8").join(MODULE_MANIFEST_FILE_NAME),
-            &[0xFF, 0xFE, 0xFD],
+            [0xFF, 0xFE, 0xFD],
         )
         .expect("write bad utf8");
         fs::write(

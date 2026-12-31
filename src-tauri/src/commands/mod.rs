@@ -413,12 +413,12 @@ pub async fn recover_instance_metadata(
 }
 
 async fn resolve_instance_minimum_java(
-    data_dir: &PathBuf,
+    data_dir: &std::path::Path,
     cache: &PaperCacheState,
     instance_id: &str,
     skip_network: bool,
 ) -> AppResult<Option<u32>> {
-    let data_dir_clone = data_dir.clone();
+    let data_dir_clone = data_dir.to_path_buf();
     let id_clone = instance_id.to_string();
     let minecraft_version = tauri::async_runtime::spawn_blocking(move || -> AppResult<String> {
         let valid_id = validate_instance_id(&id_clone)?;

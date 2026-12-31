@@ -948,7 +948,7 @@ fn entry_str(val: &Value, key: &str) -> Option<String> {
     val.as_object()?
         .get(key)?
         .as_str()
-        .map(|s| sanitize_console_control_chars(s))
+        .map(sanitize_console_control_chars)
 }
 
 struct KnownIdentityIndex {
@@ -1133,6 +1133,7 @@ fn extract_log_time_prefix(raw_line: &str) -> Option<String> {
 /// Parses PaperMC / vanilla `list uuids` (or `list`) response line strictly:
 /// - `There are 0 of a max of 20 players online:`
 /// - `There are 2 of a max of 20 players online: Steve (uuid), Alex`
+#[allow(clippy::type_complexity)]
 pub(crate) fn parse_online_list_response(
     raw_line: &str,
 ) -> Option<(u32, u32, Vec<(String, Option<String>)>)> {
@@ -1404,6 +1405,7 @@ fn starts_with_player_phrase(
     }
 }
 
+#[allow(dead_code)]
 fn match_command_feedback(
     action_tag: &str,
     target_name: &str,
@@ -1695,6 +1697,7 @@ fn send_and_confirm_live_command(
     ))
 }
 
+#[allow(clippy::type_complexity)]
 fn query_online_players_internal(
     pm: &ServerProcessManager,
     valid_id: &str,
