@@ -920,8 +920,8 @@ fn resolve_checked_instance_paths(
             "Instance server directory does not exist.".to_string(),
         ));
     }
-    let record = read_instance_record_in_dir(&canonical_dir, valid_id)
-        .map_err(AppError::InvalidInput)?;
+    let record =
+        read_instance_record_in_dir(&canonical_dir, valid_id).map_err(AppError::InvalidInput)?;
     Ok((canonical_dir, server_dir, record.name))
 }
 

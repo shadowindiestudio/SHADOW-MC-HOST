@@ -996,8 +996,8 @@ fn resolve_instance_backup_dirs(
     let root = resolve_instances_root(base_data_dir);
     let dir = resolve_managed_instance_dir(&root, &valid_id)?;
     let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
-    let record = read_instance_record_in_dir(&canonical_dir, &valid_id)
-        .map_err(AppError::InvalidInput)?;
+    let record =
+        read_instance_record_in_dir(&canonical_dir, &valid_id).map_err(AppError::InvalidInput)?;
 
     let server_dir = canonical_dir.join("server");
     let backups_parent = canonical_dir.join(BACKUPS_PARENT_DIR);

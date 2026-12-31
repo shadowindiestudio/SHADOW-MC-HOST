@@ -1806,8 +1806,8 @@ pub fn get_network_connectivity_snapshot_in_dir(
     let root = resolve_instances_root(base_data_dir);
     let dir = resolve_managed_instance_dir(&root, &valid_id)?;
     let canonical_dir = verify_existing_instance_containment(&root, &dir)?;
-    let record = read_instance_record_in_dir(&canonical_dir, &valid_id)
-        .map_err(AppError::InvalidInput)?;
+    let record =
+        read_instance_record_in_dir(&canonical_dir, &valid_id).map_err(AppError::InvalidInput)?;
 
     let before_guard = capture_lifecycle_guard(pm, &valid_id);
     let (mut lifecycle_state, mut process_pid) = match before_guard {
