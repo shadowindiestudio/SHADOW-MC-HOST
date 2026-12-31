@@ -69,7 +69,7 @@ cargo test --all-targets
 
 ### Windows Production Build (Repository Root)
 ```powershell
-npx --no-install tauri build --bundles nsis --ci
+npm run tauri -- build --bundles nsis --ci
 ```
 See [Release Guide](RELEASE_GUIDE.md) and [Release Build Guide](RELEASE_BUILD_GUIDE.md) for full packaging details.
 

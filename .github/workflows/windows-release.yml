@@ -198,7 +198,7 @@ jobs:
       - name: Build Tauri v2 Windows NSIS installer
         shell: pwsh
         run: |
-          npx --no-install tauri build --bundles nsis --ci 2>&1 | Tee-Object -FilePath release-artifacts/logs/tauri-build.log
+          npm run tauri -- build --bundles nsis --ci 2>&1 | Tee-Object -FilePath release-artifacts/logs/tauri-build.log
           if ($LASTEXITCODE -ne 0) {
             throw "tauri build failed with exit code $LASTEXITCODE"
           }

@@ -41,7 +41,7 @@ cargo test --all-targets
 
 From the repository root:
 ```powershell
-npx --no-install tauri build --bundles nsis --ci
+npm run tauri -- build --bundles nsis --ci
 ```
 
 What this reads:
